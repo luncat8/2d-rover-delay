@@ -3,9 +3,90 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>/title>
+<title>ROVER LINK — delayed control on a distant planet</title>
+<style>
+	body { margin:0; display:flex; height:100vh; background:#05070a; color:#cfe3d8;
+		font-family:ui-monospace,Menlo,Consolas,monospace; overflow:hidden; }
+	#hud { width:276px; flex:0 0 276px; padding:14px 16px; background:#0b0f14;
+		border-right:1px solid #22303c; overflow-y:auto; font-size:12px; line-height:1.5; }
+	#hud h1 { font-size:15px; margin:0 0 2px; letter-spacing:.18em; color:#e8b34b; font-weight:600; }
+	#hud .sub { color:#7d8b96; font-size:11px; margin-bottom:10px; }
+	#hud h2 { font-size:10px; letter-spacing:.16em; color:#57c8b4; margin:14px 0 5px; font-weight:600; }
+	.row { display:flex; justify-content:space-between; gap:8px; }
+	.row .k { color:#7d8b96; }
+	.row .v { color:#e6f0e9; text-align:right; }
+	.bar { height:7px; background:#1a222b; margin:2px 0 5px; }
+	.bar .fill { height:100%; background:#57c8b4; width:0%; }
+	.bar.pred .fill { background:#e8b34b; }
+	table { width:100%; border-collapse:collapse; }
+	th { color:#7d8b96; font-weight:400; text-align:right; font-size:10px; padding:0 0 2px; }
+	th:first-child, td:first-child { text-align:left; }
+	td { text-align:right; color:#e6f0e9; padding:1px 0; }
+	td:first-child { color:#9fb0a8; }
+	#stage { flex:1; position:relative; }
+	#view { position:absolute; inset:0; touch-action:none; cursor:crosshair; }
+	input[type=range] { width:100%; accent-color:#e8b34b; }
+	button { width:100%; margin-top:8px; padding:7px; background:#141d26; color:#e8b34b;
+		border:1px solid #31414f; font:inherit; font-size:11px; letter-spacing:.14em; cursor:pointer; }
+	button:hover { background:#1b2836; }
+	.hint { color:#7d8b96; font-size:11px; margin-top:10px; }
+	.legend span { margin-right:10px; }
+	.amber { color:#e8b34b; } .cyan { color:#57c8b4; }
+</style>
 </head>
 <body>
-<canvas id="canv"></canvas>
+<aside id="hud">
+	<h1>ROVER LINK</h1>
+	<div class="sub">one-way light delay · Earth view<br><span id="simClock">T+ 00:00</span></div>
+
+	<h2>LINK</h2>
+	<div class="row"><span class="k">delay est (1-way)</span><span class="v" id="lkDelay">—</span></div>
+	<div class="row"><span class="k">telemetry age</span><span class="v" id="lkAge">—</span></div>
+	<div class="row"><span class="k">last cmd ETA</span><span class="v" id="lkEta">—</span></div>
+	<div class="row"><span class="k">route seq exec/sent</span><span class="v" id="lkSeq">—</span></div>
+	<div class="row"><span class="k">cmds in flight</span><span class="v" id="lkUp">0</span></div>
+
+	<h2>CHARGE</h2>
+	<div class="row"><span class="k">reported</span><span class="v" id="chRepVal">—</span></div>
+	<div class="bar"><div class="fill" id="chRepBar"></div></div>
+	<div class="row"><span class="k">predicted at signal arrival</span><span class="v" id="chPredVal">—</span></div>
+	<div class="bar pred"><div class="fill" id="chPredBar"></div></div>
+
+	<h2>EQUIPMENT POWER</h2>
+	<table>
+		<tr><th></th><th>reported</th><th>predicted</th></tr>
+		<tr><td>engine</td><td id="pwEngRep">—</td><td id="pwEngPred">—</td></tr>
+		<tr><td>radio</td><td id="pwRadioRep">—</td><td id="pwRadioPred">—</td></tr>
+		<tr><td>aux</td><td id="pwAuxRep">—</td><td id="pwAuxPred">—</td></tr>
+		<tr><td>solar</td><td id="pwSolarRep">—</td><td id="pwSolarPred">—</td></tr>
+		<tr><td>net</td><td id="pwNetRep">—</td><td id="pwNetPred">—</td></tr>
+	</table>
+
+	<h2>ROVER (EARTH VIEW)</h2>
+	<div class="row"><span class="k">pos reported</span><span class="v" id="rvPos">—</span></div>
+	<div class="row"><span class="k">pos predicted</span><span class="v" id="rvPredPos">—</span></div>
+	<div class="row"><span class="k">speed reported</span><span class="v" id="rvSpd">—</span></div>
+	<div class="row"><span class="k">target reported</span><span class="v" id="rvTgt">—</span></div>
+
+	<h2>SIMULATION SPEED</h2>
+	<div class="row"><span class="k">speed</span><span class="v" id="speedVal">×20</span></div>
+	<input type="range" id="speedIn" min="1" max="100" step="1" value="20">
+	<button id="clearBtn">CLEAR ROUTE</button>
+
+	<div class="hint">
+		click map — add route point, transmits<br>
+		drag point — move, release transmits<br>
+		right-click point — delete, transmits<br>
+		<span class="legend"><span class="amber">◆ predicted</span><span class="cyan">◆ reported</span></span><br>
+		amber route = your latest sent route<br>
+		dashed = route rover executes now
+	</div>
+</aside>
+<div id="stage"><canvas id="view"></canvas></div>
+<script src="js/terrain.js"></script>
+<script src="js/rover.js"></script>
+<script src="js/link.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
 </body>
 </html>

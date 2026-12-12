@@ -51,8 +51,11 @@ getObj().data().action()
 - relevance is decided from head -12. never read a full file just to learn what it is.
 
 - keep this map updated when ownership changes:
-	main.js — owns boot/wiring only. edit for load order, boot, wiring.
-	ui.js — owns <ui concern>. edit for <ui changes>.
+	main.js — owns boot/wiring only, $, shared S. edit for load order, boot, wiring.
+	terrain.js — owns heightmap generation/sampling/hillshade. edit for noise, palette, slope sampling.
+	rover.js — owns rover motion/battery/power step. edit for engine speeds, slope response, power tuning.
+	link.js — owns delay drift, packet pools, telemetry, arrival prediction. edit for delay range, packet rates.
+	ui.js — owns canvas render, pointer route editing, HUD, frame loop. edit for markers, gestures, HUD fields.
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
 - Keep files under ~600 lines where practical. Go beyond that only with a reason
 - moves are pure moves: contiguous ranges, snap to enclosing declarations, no behavior change.
