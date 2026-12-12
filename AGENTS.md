@@ -2,7 +2,7 @@
 
 these are not strict rules, use best.
 
-## style
+## main style (keep prototypes/ style as is)
 
 - use a single tab indentation. LF end.
 const $ = id => document.getElementById(id);
