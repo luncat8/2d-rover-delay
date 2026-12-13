@@ -16,6 +16,12 @@ returning to HQ is not a special command — it is adding a point at the HQ posi
   3. create a new node there if the position is not already a node;
   4. proceed from that node to the newly added point (new edge), which becomes the route head.
 - New points therefore spur off the net at its closest point rather than appending to the tail.
+- Route join (needed by `route` mode today, formalized by the net): when a new route branches
+  from HQ or from nodes created in direct mode, the rover must search through the existing route
+  from the position it is actually at — join at the nearest reachable point and proceed from
+  there. It must never be dragged back to old points at the route head first. Known gap: the
+  active segment always starts at `route[0]`, so a branch added while the rover is elsewhere
+  sends it to stale points before the new work begins.
 
 ## 0.10 RETURN per click mode (HQ is just a point)
 
