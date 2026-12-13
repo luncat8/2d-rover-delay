@@ -23,6 +23,8 @@ import {
 const FIXED_PHYSICS_DT = 0.1; // 10 Hz physics steps (identical at 1x or 100x speed)
 /** One heartbeat report every ~2 s of REAL time — a message visibly crosses the link at any speed */
 const HEARTBEAT_REAL_SEC = 2;
+/** Visual floor: a crossing stays on screen at least this many REAL seconds (short delays would flash sub-frame) */
+const MIN_CROSSING_REAL_SEC = 1;
 const PREDICTOR_DT = 0.25; // fast, high-precision forward prediction step
 
 export class MissionSimulation {
@@ -61,6 +63,10 @@ export class MissionSimulation {
   private roverPath: Vec2[] = [];
   /** How many roverPath points already left on a packet */
   private roverPathSent = 0;
+
+  /** Visual-only crossings: the map keeps a dot on screen even when the link delay is tiny */
+  uplinkBeacons: Array<{ t0: number; spanSec: number }> = [];
+  downlinkBeacons: Array<{ x: number; y: number; t0: number; spanSec: number }> = [];
 
   /** Event log for operator console */
   commsLog: CommsEvent[] = [];
@@ -145,6 +151,8 @@ export class MissionSimulation {
     this.staleTelemetryCount = 0;
     this.roverPath = [];
     this.roverPathSent = 0;
+    this.uplinkBeacons = [];
+    this.downlinkBeacons = [];
 
     this.map.recordMeasuredSignal(rep.x, rep.y, rep.measuredSignalDbm);
     this.measuredRfVersion++;
@@ -177,6 +185,11 @@ export class MissionSimulation {
       getWeatherFactor(this.simTime),
       this.map.getReliefLossDb(roverX, roverY)
     );
+  }
+
+  /** Visual crossing duration: physical delay, floored so short-delay messages stay visible */
+  private crossingSpan(owlt: number): number {
+    return Math.max(owlt, MIN_CROSSING_REAL_SEC * this.simSpeed);
   }
 
   /** Current round-trip delay of the direct link (2 x one-way) */
@@ -245,11 +258,27 @@ export class MissionSimulation {
   private stepOnce(dt: number): void {
     this.simTime += dt;
 
+    // Retire completed visual crossings (a beacon outlives its packet when the delay is short)
+    while (
+      this.uplinkBeacons.length > 0 &&
+      this.simTime >= this.uplinkBeacons[0].t0 + this.uplinkBeacons[0].spanSec
+    ) {
+      this.uplinkBeacons.shift();
+    }
+    while (
+      this.downlinkBeacons.length > 0 &&
+      this.simTime >= this.downlinkBeacons[0].t0 + this.downlinkBeacons[0].spanSec
+    ) {
+      this.downlinkBeacons.shift();
+    }
+
     // A command sent into a blackout waits at HQ: re-stamp it once the direct link is back
     if (this.trueRover.radioLinkOk) {
       for (const cmd of this.uplinkQueue) {
         if (!Number.isFinite(cmd.arriveAt)) {
-          cmd.arriveAt = this.simTime + this.linkOwlt(this.trueRover.x, this.trueRover.y);
+          const owlt = this.linkOwlt(this.trueRover.x, this.trueRover.y);
+          cmd.arriveAt = this.simTime + owlt;
+          this.uplinkBeacons.push({ t0: this.simTime, spanSec: this.crossingSpan(owlt) });
         }
       }
     }
@@ -347,6 +376,12 @@ export class MissionSimulation {
           path: this.roverPath.slice(this.roverPathSent),
         });
         this.roverPathSent = this.roverPath.length;
+        this.downlinkBeacons.push({
+          x: this.trueRover.x,
+          y: this.trueRover.y,
+          t0: this.simTime,
+          spanSec: this.crossingSpan(owlt),
+        });
       } else {
         this.droppedTelemetryCount++;
       }
@@ -545,8 +580,8 @@ export class MissionSimulation {
     this.transmitRouteCommand(`Speed cap ${this.targetMaxSpeed.toFixed(2)} px/s`);
   }
 
-  /** Internal helper to package & transmit current planned route immediately */
-  private transmitRouteCommand(label: string): void {
+  /** Internal helper to package & transmit a route immediately (defaults to the operator's plan) */
+  private transmitRouteCommand(label: string, route: Waypoint[] = this.plannedWaypoints): void {
     const owlt = this.linkOwlt(this.trueRover.x, this.trueRover.y);
     // Link down: the message holds at HQ until the direct link returns (draft: delay -> infinity)
     const held = !this.trueRover.radioLinkOk;
@@ -555,7 +590,7 @@ export class MissionSimulation {
       sentAt: this.simTime,
       oneWayDelay: owlt,
       arriveAt: held ? Infinity : this.simTime + owlt,
-      waypoints: cloneWaypoints(this.plannedWaypoints),
+      waypoints: cloneWaypoints(route),
       targetMaxSpeed: this.targetMaxSpeed,
       status: 'IN_FLIGHT',
       appliedAt: null,
@@ -563,6 +598,9 @@ export class MissionSimulation {
     };
 
     this.uplinkQueue.push(packet);
+    if (!held) {
+      this.uplinkBeacons.push({ t0: this.simTime, spanSec: this.crossingSpan(owlt) });
+    }
     this.commandHistory.unshift(packet);
     if (this.commandHistory.length > 120) {
       this.commandHistory.length = 120;

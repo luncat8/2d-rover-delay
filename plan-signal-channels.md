@@ -68,6 +68,10 @@ Draft: animate HQ→rover, rover→HQ, and rover reports at ~1/4 s to show the l
   - downlink: sky dot per in-flight `downlinkQueue` packet interpolated `emittedAt → arriveAt` along
     packet position → base, alpha fading with age;
   - held packets render parked at the base station, dim.
+- Minimum visual presence: every crossing lives at least 1.0 s of real screen time (× simSpeed when the
+  clock runs faster), because a low-latency flight at high zoom would otherwise flash by within a single
+  frame. One pulse per crossing — held commands restamp in place, never re-spawn — and packets parked
+  in queue draw as a dim dot at the station instead of a moving circle.
 - MapViewport keeps only the call inside its draw pass.
 
 ## 0.6 messenger drone channel
