@@ -45,7 +45,8 @@ depends on
 - distance to other planet. i suggest minimal planet-planet roundtrip is same as normal weather direct radio at medium distance, e.g. 10s
 - space weather 1x = often ... 5x ... no signal = rare.
 
-see prototype/space-latency*
+prototype/space-latency/conclusion.md
+
 
 ## rover
 

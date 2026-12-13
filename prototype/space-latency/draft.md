@@ -1,7 +1,3 @@
-conclusion:
-visually ok planet speed like 60s period cause signal slower then planet... so i suggest to not draw signal as realistic circles, because animation of planet has unrealistic speed and just orient on math formula that give waves of distance between planet and assume signal travel exact this distance without calculating what planets move between signal start and arrive. this is acceptable simplification in this game mode with fast planets.
-i suggest in rover game use only plot of roundtrip and total plot with weather factor on same canvas. and switch them with buttons and with actual transmission type changed by HQ/rover.
-
 minimal js html
 
 draw 2 planets round orbit around 1 star
