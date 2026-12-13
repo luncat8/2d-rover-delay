@@ -22,6 +22,7 @@ import {
   planRoverMarkers,
   RoverMarkerInput,
 } from '../sim/roverMarkers';
+import { drawUplinkWaves } from '../sim/radioWaves';
 import { RF_BLACKOUT_THRESHOLD_DBM, RF_WEAK_THRESHOLD_DBM } from '../sim/terrain';
 import {
   MAP_SIZE,
@@ -398,29 +399,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             }
           }
 
-          // Animated Uplink Radio Pulse Waves for in-flight commands!
-          if (sim.uplinkQueue.length > 0) {
-            for (const cmd of sim.uplinkQueue) {
-              const total = Math.max(0.1, cmd.arriveAt - cmd.sentAt);
-              const prog = Math.max(0, Math.min(1, (sim.simTime - cmd.sentAt) / total));
-              const txX = bsX + (pred.x * scale - bsX) * prog;
-              const txY = bsY + (pred.y * scale - bsY) * prog;
-
-              // Expanding pulse ring at current wave progress along base->rover link
-              ctx.save();
-              ctx.strokeStyle = `rgba(245, 158, 11, ${0.85 - prog * 0.45})`;
-              ctx.lineWidth = 1.5;
-              ctx.beginPath();
-              ctx.arc(txX, txY, 4 + prog * 4, 0, Math.PI * 2);
-              ctx.stroke();
-
-              ctx.fillStyle = '#fbbf24';
-              ctx.beginPath();
-              ctx.arc(txX, txY, 2.2, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.restore();
-            }
-          }
+          drawUplinkWaves(ctx, sim, scale, bsX, bsY, pred.x, pred.y);
 
           // 6. Confirmed Historical Breadcrumb Trail (reported by rover)
           if (sim.reportedTrail.length > 1) {
