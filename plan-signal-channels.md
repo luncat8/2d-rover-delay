@@ -57,9 +57,11 @@ weather and relief shift between sends.
 
 Draft: animate HQ→rover, rover→HQ, and rover reports at ~1/4 s to show the link is alive; interpolate.
 
-- `TELEMETRY_EMIT_INTERVAL` 0.35 s → 0.25 s sim time. Emit continues whenever the link is up,
-  independent of movement — that stream is the beacon. More frequent real messages read as a smooth
-  visual stream (draft).
+- Heartbeat cadence: one report every ~2 s of real time (`2 × simSpeed` sim seconds), so a message
+  visibly crosses the link at any speed instead of the stream becoming a solid beam. Emit continues
+  whenever the link is up, independent of movement — that stream is the beacon. Packets carry the
+  driven sub-path (buffered odometry at ~1.8 px), so Earth's confirmed trail — drawn on the map and
+  retraced by RETURN — stays dense no matter how sparse the heartbeat is.
 - New owner `sim/radioWaves.ts`: `drawLinkWaves(ctx, sim, ...)` — one draw pass for both directions:
   - uplink: amber dot + expanding ring interpolated `sentAt → arriveAt` along base → predicted rover
     position (moved out of the MapViewport LOS pass as a pure move first, no behavior change);

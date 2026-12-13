@@ -16,11 +16,13 @@ import {
   PredictionResult,
   RoverState,
   TelemetryPacket,
+  Vec2,
   Waypoint,
 } from './types';
 
 const FIXED_PHYSICS_DT = 0.1; // 10 Hz physics steps (identical at 1x or 100x speed)
-const TELEMETRY_EMIT_INTERVAL = 0.25; // 1/4 s heartbeat report — the beacon that shows the link is alive (draft)
+/** One heartbeat report every ~2 s of REAL time — a message visibly crosses the link at any speed */
+const HEARTBEAT_REAL_SEC = 2;
 const PREDICTOR_DT = 0.25; // fast, high-precision forward prediction step
 
 export class MissionSimulation {
@@ -54,6 +56,11 @@ export class MissionSimulation {
 
   /** Historical reported rover positions (confirmed by Earth) */
   reportedTrail: Array<{ x: number; y: number; dbm: number; overSpeed: boolean }> = [];
+
+  /** Ground-truth driven path at ~1.8px spacing; each packet ships the slice not yet downlinked */
+  private roverPath: Vec2[] = [];
+  /** How many roverPath points already left on a packet */
+  private roverPathSent = 0;
 
   /** Event log for operator console */
   commsLog: CommsEvent[] = [];
@@ -136,6 +143,8 @@ export class MissionSimulation {
     this.physicsAccumulator = 0;
     this.droppedTelemetryCount = 0;
     this.staleTelemetryCount = 0;
+    this.roverPath = [];
+    this.roverPathSent = 0;
 
     this.map.recordMeasuredSignal(rep.x, rep.y, rep.measuredSignalDbm);
     this.measuredRfVersion++;
@@ -307,8 +316,22 @@ export class MissionSimulation {
     // 2. Step True Rover physics on the planet
     this.trueRover = stepRoverPhysics(this.trueRover, this.map, dt, false);
 
+    // Buffered odometry: the driven path is recorded at full rate regardless of heartbeat cadence,
+    // so Earth's confirmed trail (and a RETURN along it) never turns into straight-line shortcuts
+    const pathLast = this.roverPath[this.roverPath.length - 1];
+    if (
+      !pathLast ||
+      Math.hypot(this.trueRover.x - pathLast.x, this.trueRover.y - pathLast.y) >= 1.8
+    ) {
+      this.roverPath.push({ x: this.trueRover.x, y: this.trueRover.y });
+      if (this.roverPath.length > 1500) {
+        this.roverPath.shift();
+        this.roverPathSent = Math.max(0, this.roverPathSent - 1);
+      }
+    }
+
     // 3. Rover emits periodic downlink telemetry + video frame packets
-    if (this.simTime - this.lastTelemetryEmitTime >= TELEMETRY_EMIT_INTERVAL) {
+    if (this.simTime - this.lastTelemetryEmitTime >= HEARTBEAT_REAL_SEC * this.simSpeed) {
       this.lastTelemetryEmitTime = this.simTime;
       if (this.trueRover.radioLinkOk) {
         const owlt = this.linkOwlt(this.trueRover.x, this.trueRover.y);
@@ -321,7 +344,9 @@ export class MissionSimulation {
           arriveAt: this.simTime + owlt,
           state: cloneRoverState(this.trueRover),
           linkQuality,
+          path: this.roverPath.slice(this.roverPathSent),
         });
+        this.roverPathSent = this.roverPath.length;
       } else {
         this.droppedTelemetryCount++;
       }
@@ -346,6 +371,22 @@ export class MissionSimulation {
         }
         this.lastReported = pkt.state;
         this.lastDownlinkReceivedAt = this.simTime;
+
+        // Buffered odometry first: keeps the confirmed trail dense even with a sparse heartbeat
+        for (let i = 0; i < pkt.path.length; i++) {
+          const pt = pkt.path[i];
+          const pathPt = this.reportedTrail[this.reportedTrail.length - 1];
+          if (pathPt && Math.hypot(pt.x - pathPt.x, pt.y - pathPt.y) < 1.8) continue;
+          this.reportedTrail.push({
+            x: pt.x,
+            y: pt.y,
+            dbm: pkt.state.measuredSignalDbm,
+            overSpeed: pkt.state.overSpeed > 0.04,
+          });
+          if (this.reportedTrail.length > 1200) {
+            this.reportedTrail.shift();
+          }
+        }
 
         // Record measured RF reading into Earth's surveyed RF map (strictly delayed!)
         const changed = this.map.recordMeasuredSignal(

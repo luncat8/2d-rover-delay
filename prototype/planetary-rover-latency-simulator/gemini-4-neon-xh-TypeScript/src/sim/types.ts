@@ -125,6 +125,8 @@ export interface TelemetryPacket {
   state: RoverState;
   /** Signal quality [0..1] when emitted */
   linkQuality: number;
+  /** Driven sub-path since the previous report (buffered odometry, ~1.8px spacing) */
+  path: Vec2[];
 }
 
 export interface PredictionResult {

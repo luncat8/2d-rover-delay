@@ -16,7 +16,7 @@ const advance = (seconds: number): void => {
 const base = sim.lastReported;
 const mkReport = (stamp: number, x: number, arriveAt: number): TelemetryPacket => {
 	const state: RoverState = { ...base, simTime: stamp, x };
-	return { emittedAt: stamp, arriveAt, state, linkQuality: 1 };
+	return { emittedAt: stamp, arriveAt, state, linkQuality: 1, path: [] };
 };
 const older = mkReport(base.simTime + 100, 11, sim.simTime + 0.2);
 const newer = mkReport(base.simTime + 200, 500, sim.simTime + 0.1);
