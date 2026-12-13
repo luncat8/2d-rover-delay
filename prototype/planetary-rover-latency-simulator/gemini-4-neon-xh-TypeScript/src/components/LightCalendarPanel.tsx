@@ -3,6 +3,7 @@ import { Calendar, Sun, CloudFog } from 'lucide-react';
 import {
   buildSolCalendar,
   getSolTimeInfo,
+  getWeatherFactor,
   sampleSolLightCurve,
   SOL_DURATION_SEC,
 } from '../sim/solar';
@@ -11,25 +12,32 @@ interface LightCalendarPanelProps {
   simTime: number;
   reportedSimTime: number;
   arrivalSimTime: number;
+  /** Current direct-link RTT; forecasts split it into geometry (frozen) × per-Sol weather */
+  rttNowSec: number;
 }
 
 export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
   simTime,
   reportedSimTime,
   arrivalSimTime,
+  rttNowSec,
 }) => {
   const currentSolInfo = getSolTimeInfo(simTime);
   const [selectedSol, setSelectedSol] = useState<number | null>(null);
 
   const activeSol = selectedSol ?? currentSolInfo.sol;
   const calendarStartSol = Math.max(1, currentSolInfo.sol - 1);
+  const baseRttSec = rttNowSec / getWeatherFactor(simTime);
 
   const calendar = useMemo(
-    () => buildSolCalendar(calendarStartSol, 8),
-    [calendarStartSol]
+    () => buildSolCalendar(calendarStartSol, 8, baseRttSec),
+    [calendarStartSol, baseRttSec]
   );
 
-  const curve = useMemo(() => sampleSolLightCurve(activeSol, 72), [activeSol]);
+  const curve = useMemo(
+    () => sampleSolLightCurve(activeSol, 72, baseRttSec),
+    [activeSol, baseRttSec]
+  );
 
   // SVG chart geometry
   const W = 340;
@@ -43,7 +51,8 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
 
   const xOfHour = (hr: number) => padL + (hr / 24) * plotW;
   const yOfSun = (ins: number) => padT + plotH * (1 - ins);
-  const yOfRtt = (rtt: number) => padT + plotH * (1 - (rtt - 10) / 90);
+  const yOfRtt = (rtt: number) =>
+    padT + plotH * (1 - Math.max(0, Math.min(1, rtt / 200)));
 
   const sunLinePath = curve
     .map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOfHour(pt.hour).toFixed(1)},${yOfSun(pt.insolation).toFixed(1)}`)
@@ -86,7 +95,7 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
           </div>
           <div className="flex items-center gap-2 font-mono text-[9px]">
             <span className="text-amber-300">■ SOLAR %</span>
-            <span className="text-sky-400">--- RTT (10–100s)</span>
+            <span className="text-sky-400">--- LINK RTT (0–200s)</span>
           </div>
         </div>
 
@@ -128,7 +137,7 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
           <path d={sunAreaPath} fill="url(#solarAreaGrad)" />
           <path d={sunLinePath} fill="none" stroke="#fbbf24" strokeWidth="1.6" />
 
-          {/* Orbital RTT delay curve */}
+          {/* Direct-link RTT forecast: per-Sol weather at the current geometry */}
           <path
             d={rttLinePath}
             fill="none"
@@ -185,10 +194,13 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
             </text>
 
             <text x={padL + plotW + 3} y={padT + 5} textAnchor="start" fill="#38bdf8">
+              200s
+            </text>
+            <text x={padL + plotW + 3} y={padT + plotH * 0.5 + 3} textAnchor="start" fill="#38bdf8">
               100s
             </text>
             <text x={padL + plotW + 3} y={padT + plotH} textAnchor="start" fill="#38bdf8">
-              10s
+              0s
             </text>
 
             {[0, 6, 12, 18, 24].map((hr) => (
@@ -277,7 +289,7 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
                 <div className="flex items-center justify-between font-mono text-[9px] text-slate-400 tabular-nums">
                   <span>DAY {(entry.daylightFraction * 24).toFixed(1)}h</span>
                   <span className="text-sky-300">
-                    RTT {Math.round(entry.minRttSec)}–{Math.round(entry.maxRttSec)}s
+                    RTT {Math.round(entry.linkRttSec)}s
                   </span>
                 </div>
               </button>

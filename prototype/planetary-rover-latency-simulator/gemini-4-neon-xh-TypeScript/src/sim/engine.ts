@@ -7,12 +7,8 @@ import {
   stepRoverPhysics,
   WAYPOINT_ARRIVAL_PX,
 } from './physics';
-import {
-  getOneWayDelay,
-  getRoundTripDelay,
-  getRttTrend,
-  INITIAL_SIM_TIME,
-} from './solar';
+import { getWeatherFactor, INITIAL_SIM_TIME } from './solar';
+import { getDirectOwltSec, getLinkRttTrendSec, getObstacleFactor } from './radio';
 import { PlanetaryMap } from './terrain';
 import {
   CommandPacket,
@@ -83,7 +79,7 @@ export class MissionSimulation {
     this.trueRover = createInitialRoverState(this.map, this.simTime);
 
     // Seed initial confirmed telemetry at landing site (from T - OWLT)
-    const initOwlt = getOneWayDelay(this.simTime);
+    const initOwlt = this.linkOwlt(this.trueRover.x, this.trueRover.y);
     const rep = cloneRoverState(this.trueRover);
     rep.simTime = this.simTime - initOwlt;
     this.lastReported = rep;
@@ -115,7 +111,7 @@ export class MissionSimulation {
     this.simTime = INITIAL_SIM_TIME;
     this.trueRover = createInitialRoverState(this.map, this.simTime);
 
-    const initOwlt = getOneWayDelay(this.simTime);
+    const initOwlt = this.linkOwlt(this.trueRover.x, this.trueRover.y);
     const rep = cloneRoverState(this.trueRover);
     rep.simTime = this.simTime - initOwlt;
     this.lastReported = rep;
@@ -143,7 +139,7 @@ export class MissionSimulation {
 
     this.addEvent(
       'RX_APPLIED',
-      `New site #${seed} initialized. RTT ${getRoundTripDelay(this.simTime).toFixed(1)}s.`
+      `New site #${seed} initialized. RTT ${this.currentRtt.toFixed(1)}s.`
     );
     this.prediction = this.computePrediction();
   }
@@ -160,19 +156,49 @@ export class MissionSimulation {
     }
   }
 
-  /** Current round-trip delay (10..100s) */
+  /** Direct-radio one-way delay for a message at the given rover position (frozen at send) */
+  private linkOwlt(roverX: number, roverY: number): number {
+    const base = this.map.baseStation;
+    const distPx = Math.hypot(roverX - base.x, roverY - base.y);
+    return getDirectOwltSec(
+      distPx,
+      getWeatherFactor(this.simTime),
+      this.map.getReliefLossDb(roverX, roverY)
+    );
+  }
+
+  /** Current round-trip delay of the direct link (2 x one-way) */
   get currentRtt(): number {
-    return getRoundTripDelay(this.simTime);
+    return this.linkOwlt(this.trueRover.x, this.trueRover.y) * 2;
   }
 
-  /** Current one-way light time (5..50s) */
+  /** Current one-way delay of the direct link */
   get currentOwlt(): number {
-    return getOneWayDelay(this.simTime);
+    return this.linkOwlt(this.trueRover.x, this.trueRover.y);
   }
 
-  /** Trend of RTT (positive = growing, negative = shrinking) */
+  /** Weather drift of RTT at frozen geometry (positive = growing, negative = shrinking) */
   get currentRttTrend(): number {
-    return getRttTrend(this.simTime);
+    const geoRtt = this.currentRtt / getWeatherFactor(this.simTime);
+    return getLinkRttTrendSec(this.simTime, geoRtt);
+  }
+
+  /** Weather multiplier of the direct link right now */
+  get currentWeatherFactor(): number {
+    return getWeatherFactor(this.simTime);
+  }
+
+  /** Relief obstacle multiplier of the direct link right now */
+  get currentObstacleFactor(): number {
+    return getObstacleFactor(
+      this.map.getReliefLossDb(this.trueRover.x, this.trueRover.y)
+    );
+  }
+
+  /** Rover distance from the HQ tower (px) */
+  get currentLinkDistPx(): number {
+    const base = this.map.baseStation;
+    return Math.hypot(this.trueRover.x - base.x, this.trueRover.y - base.y);
   }
 
   /** Seconds since Earth received the last telemetry update */
@@ -206,6 +232,15 @@ export class MissionSimulation {
 
   private stepOnce(dt: number): void {
     this.simTime += dt;
+
+    // A command sent into a blackout waits at HQ: re-stamp it once the direct link is back
+    if (this.trueRover.radioLinkOk) {
+      for (const cmd of this.uplinkQueue) {
+        if (!Number.isFinite(cmd.arriveAt)) {
+          cmd.arriveAt = this.simTime + this.linkOwlt(this.trueRover.x, this.trueRover.y);
+        }
+      }
+    }
 
     // 1. Check Uplink Command arrivals at the Rover!
     // Rule: "rover discard old commands as soon as receive new. rover drop the rest of the old route immediately"
@@ -264,7 +299,7 @@ export class MissionSimulation {
     if (this.simTime - this.lastTelemetryEmitTime >= TELEMETRY_EMIT_INTERVAL) {
       this.lastTelemetryEmitTime = this.simTime;
       if (this.trueRover.radioLinkOk) {
-        const owlt = getOneWayDelay(this.simTime);
+        const owlt = this.linkOwlt(this.trueRover.x, this.trueRover.y);
         const linkQuality = Math.max(
           0,
           Math.min(1, (this.trueRover.measuredSignalDbm - -118) / (-48 - -118))
@@ -443,12 +478,14 @@ export class MissionSimulation {
 
   /** Internal helper to package & transmit current planned route immediately */
   private transmitRouteCommand(label: string): void {
-    const owlt = getOneWayDelay(this.simTime);
+    const owlt = this.linkOwlt(this.trueRover.x, this.trueRover.y);
+    // Link down: the message holds at HQ until the direct link returns (draft: delay -> infinity)
+    const held = !this.trueRover.radioLinkOk;
     const packet: CommandPacket = {
       id: this.nextCmdId++,
       sentAt: this.simTime,
       oneWayDelay: owlt,
-      arriveAt: this.simTime + owlt,
+      arriveAt: held ? Infinity : this.simTime + owlt,
       waypoints: cloneWaypoints(this.plannedWaypoints),
       targetMaxSpeed: this.targetMaxSpeed,
       status: 'IN_FLIGHT',
@@ -464,7 +501,9 @@ export class MissionSimulation {
 
     this.addEvent(
       'TX_SENT',
-      `TX CMD #${packet.id}: ${label} (OWLT ${owlt.toFixed(1)}s)`
+      held
+        ? `TX CMD #${packet.id}: ${label} (HOLD, link down)`
+        : `TX CMD #${packet.id}: ${label} (OWLT ${owlt.toFixed(1)}s)`
     );
 
     // Immediately refresh prediction so the operator sees predicted state respond right away
@@ -479,7 +518,7 @@ export class MissionSimulation {
    */
   computePrediction(): PredictionResult {
     const tNow = this.simTime;
-    const tArrival = tNow + getOneWayDelay(tNow);
+    const tArrival = tNow + this.linkOwlt(this.trueRover.x, this.trueRover.y);
     const tStart = this.lastReported.simTime;
 
     // Collect all commands known to Earth that were sent and arrive in (tStart, tArrival]

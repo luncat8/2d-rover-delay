@@ -7,6 +7,9 @@ interface CommsLogPanelProps {
   simTime: number;
   rttSec: number;
   owltSec: number;
+  weatherFactor: number;
+  obstacleFactor: number;
+  linkDistPx: number;
   uplinkQueue: CommandPacket[];
   downlinkCount: number;
   droppedCount: number;
@@ -17,32 +20,35 @@ export const CommsLogPanel: React.FC<CommsLogPanelProps> = ({
   simTime,
   rttSec,
   owltSec,
+  weatherFactor,
+  obstacleFactor,
+  linkDistPx,
   uplinkQueue,
   downlinkCount,
   droppedCount,
   events,
 }) => {
-  const rttNorm = Math.max(0, Math.min(100, ((rttSec - 10) / 90) * 100));
+  const rttNorm = Math.max(0, Math.min(100, (rttSec / 200) * 100));
 
   return (
     <div className="flex flex-col gap-2.5">
-      {/* Live Deep-Space Signal Link Card */}
+      {/* Live Direct Radio Signal Link Card */}
       <div className="rounded-lg border border-slate-800/90 bg-[#0B101A] p-2.5">
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate-200">
             <Radio className="h-3.5 w-3.5 text-sky-400" />
-            <span>DEEP-SPACE SIGNAL DELAY</span>
+            <span>DIRECT RADIO DELAY</span>
           </div>
           <span className="font-mono text-[10px] text-sky-300 tabular-nums">
             RTT {rttSec.toFixed(1)}s
           </span>
         </div>
 
-        {/* 10s .. 100s scale gauge */}
+        {/* 0s .. 200s scale gauge */}
         <div className="mb-1 flex justify-between font-mono text-[9px] text-slate-500">
-          <span>10s MIN</span>
+          <span>0s MIN</span>
           <span>OWLT {owltSec.toFixed(1)}s EACH WAY</span>
-          <span>100s MAX</span>
+          <span>200s MAX</span>
         </div>
         <div className="relative h-2 w-full overflow-hidden rounded bg-[#06090F] ring-1 ring-slate-800">
           <div
@@ -52,6 +58,25 @@ export const CommsLogPanel: React.FC<CommsLogPanelProps> = ({
         </div>
 
         <div className="mt-2 grid grid-cols-3 gap-1.5 font-mono text-[10px] tabular-nums">
+          <div className="rounded bg-[#070B12] px-2 py-1 ring-1 ring-slate-800/80">
+            <div className="text-[9px] text-slate-500">WEATHER</div>
+            <div className={`font-semibold ${weatherFactor > 10 ? 'text-rose-400' : 'text-sky-300'}`}>
+              ×{weatherFactor.toFixed(1)}
+            </div>
+          </div>
+          <div className="rounded bg-[#070B12] px-2 py-1 ring-1 ring-slate-800/80">
+            <div className="text-[9px] text-slate-500">OBSTACLE</div>
+            <div className={`font-semibold ${obstacleFactor > 4 ? 'text-rose-400' : 'text-sky-300'}`}>
+              ×{obstacleFactor.toFixed(1)}
+            </div>
+          </div>
+          <div className="rounded bg-[#070B12] px-2 py-1 ring-1 ring-slate-800/80">
+            <div className="text-[9px] text-slate-500">TOWER DIST</div>
+            <div className="font-semibold text-slate-200">{Math.round(linkDistPx)} px</div>
+          </div>
+        </div>
+
+        <div className="mt-1.5 grid grid-cols-3 gap-1.5 font-mono text-[10px] tabular-nums">
           <div className="rounded bg-[#070B12] px-2 py-1 ring-1 ring-slate-800/80">
             <div className="text-[9px] text-slate-500">UPLINK TX</div>
             <div className="font-semibold text-amber-300">{uplinkQueue.length} in flight</div>
@@ -86,9 +111,12 @@ export const CommsLogPanel: React.FC<CommsLogPanelProps> = ({
         ) : (
           <div className="max-h-[120px] space-y-1.5 overflow-y-auto pr-0.5">
             {uplinkQueue.map((cmd) => {
-              const total = Math.max(0.1, cmd.arriveAt - cmd.sentAt);
-              const progress = Math.max(0, Math.min(100, ((simTime - cmd.sentAt) / total) * 100));
-              const eta = Math.max(0, cmd.arriveAt - simTime);
+              const total = cmd.arriveAt - cmd.sentAt;
+              const held = !Number.isFinite(total);
+              const progress = held
+                ? 0
+                : Math.max(0, Math.min(100, ((simTime - cmd.sentAt) / total) * 100));
+              const eta = cmd.arriveAt - simTime;
               return (
                 <div
                   key={cmd.id}
@@ -99,7 +127,7 @@ export const CommsLogPanel: React.FC<CommsLogPanelProps> = ({
                       CMD #{cmd.id} · {cmd.label}
                     </span>
                     <span className="ml-2 shrink-0 tabular-nums text-slate-300">
-                      ETA {eta.toFixed(1)}s
+                      {held ? 'HOLD · LINK DOWN' : `ETA ${eta.toFixed(1)}s`}
                     </span>
                   </div>
                   <div className="h-1 w-full overflow-hidden rounded bg-slate-900">

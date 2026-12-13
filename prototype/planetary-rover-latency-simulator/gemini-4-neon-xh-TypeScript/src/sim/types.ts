@@ -150,9 +150,8 @@ export interface SolCalendarEntry {
   daylightFraction: number;
   peakSolarPct: number;
   dustOpacity: number;
-  avgRttSec: number;
-  minRttSec: number;
-  maxRttSec: number;
+  /** Direct-link RTT at the current geometry for this Sol's weather (constant within a Sol) */
+  linkRttSec: number;
   condition: 'CLEAR' | 'LIGHT_HAZE' | 'DUST_VEIL';
 }
 

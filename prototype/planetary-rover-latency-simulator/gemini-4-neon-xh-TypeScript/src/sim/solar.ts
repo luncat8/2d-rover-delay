@@ -7,28 +7,19 @@ export const SOL_DURATION_SEC = 900;
 export const INITIAL_SIM_TIME = SOL_DURATION_SEC * (8.5 / 24);
 
 /**
- * Computes Round Trip Time (RTT) in seconds, smoothly drifting between 10s and 100s.
- * Changes slowly enough that |d(OWLT)/dt| << 1, ensuring realistic causal signal ordering.
+ * Direct-radio weather multiplier from dust opacity τ: 1× clear (rare) .. 50× max (rare).
+ * Anchored to the dust cycle's percentiles: floor 0.04→1×, median 0.14→~4.5× (average),
+ * 0.24→20× (bad), 0.30+→50× (max, top few % of Sols) — the draft's weather scale.
  */
-export function getRoundTripDelay(simTime: number): number {
-  // Primary slow orbital sweep (period ~1800s = 2 Sols) + gentle libration
-  const phase1 = (simTime / 1800) * Math.PI * 2 - 0.55;
-  const phase2 = (simTime / 4300) * Math.PI * 2 + 0.8;
-  // Blend to stay strictly inside [10, 100]
-  const raw = 0.5 + 0.42 * Math.sin(phase1) + 0.08 * Math.cos(phase2);
-  const clamped = Math.max(0, Math.min(1, raw));
-  return 10 + clamped * 90;
+export function weatherFactorFromDust(dustOpacity: number): number {
+  const tau = Math.max(0.04, Math.min(0.3, dustOpacity));
+  return Math.exp(((tau - 0.04) / 0.26) * Math.log(50));
 }
 
-/** One-way light time (half of RTT), between 5s and 50s */
-export function getOneWayDelay(simTime: number): number {
-  return getRoundTripDelay(simTime) * 0.5;
-}
-
-/** Rate of change of RTT (s/s) to show increasing/decreasing trend */
-export function getRttTrend(simTime: number): number {
-  const dt = 2;
-  return (getRoundTripDelay(simTime + dt) - getRoundTripDelay(simTime - dt)) / (2 * dt);
+/** Weather multiplier at a simulation time (dust is constant within a Sol) */
+export function getWeatherFactor(simTime: number): number {
+  const sol = Math.floor(Math.max(0, simTime) / SOL_DURATION_SEC) + 1;
+  return weatherFactorFromDust(getDustOpacityForSol(sol));
 }
 
 export interface SolTimeInfo {
@@ -134,9 +125,17 @@ export function computeLocalSolarInsolation(
   return Math.max(0, Math.min(1, solInfo.ambientInsolation * aspectFactor));
 }
 
-/** Builds a 24-hour insolation curve for a specific Sol (for Light Chart rendering) */
-export function sampleSolLightCurve(sol: number, samples = 96): Array<{ hour: number; insolation: number; rtt: number }> {
+/**
+ * Builds a 24-hour insolation curve for a specific Sol (for Light Chart rendering).
+ * `baseRttSec` is the weather-free RTT at the current link geometry; each hour scales it by that Sol's weather.
+ */
+export function sampleSolLightCurve(
+  sol: number,
+  samples = 96,
+  baseRttSec = 10
+): Array<{ hour: number; insolation: number; rtt: number }> {
   const baseTime = (sol - 1) * SOL_DURATION_SEC;
+  const weather = weatherFactorFromDust(getDustOpacityForSol(sol));
   const out: Array<{ hour: number; insolation: number; rtt: number }> = [];
   for (let i = 0; i <= samples; i++) {
     const frac = i / samples;
@@ -145,29 +144,23 @@ export function sampleSolLightCurve(sol: number, samples = 96): Array<{ hour: nu
     out.push({
       hour: frac * 24,
       insolation: info.ambientInsolation,
-      rtt: getRoundTripDelay(t),
+      rtt: baseRttSec * weather,
     });
   }
   return out;
 }
 
-/** Generates multi-Sol Light Chart Calendar entries */
-export function buildSolCalendar(startSol: number, count = 10): SolCalendarEntry[] {
+/** Generates multi-Sol Light Chart Calendar entries (link RTT at the current geometry × per-Sol weather) */
+export function buildSolCalendar(startSol: number, count = 10, baseRttSec = 10): SolCalendarEntry[] {
   const entries: SolCalendarEntry[] = [];
   for (let s = startSol; s < startSol + count; s++) {
-    const curve = sampleSolLightCurve(s, 48);
+    const curve = sampleSolLightCurve(s, 48, baseRttSec);
     let dayPoints = 0;
     let peak = 0;
-    let sumRtt = 0;
-    let minRtt = Infinity;
-    let maxRtt = -Infinity;
 
     for (const pt of curve) {
       if (pt.insolation > 0.02) dayPoints++;
       if (pt.insolation > peak) peak = pt.insolation;
-      sumRtt += pt.rtt;
-      if (pt.rtt < minRtt) minRtt = pt.rtt;
-      if (pt.rtt > maxRtt) maxRtt = pt.rtt;
     }
 
     const dust = getDustOpacityForSol(s);
@@ -179,9 +172,7 @@ export function buildSolCalendar(startSol: number, count = 10): SolCalendarEntry
       daylightFraction: dayPoints / curve.length,
       peakSolarPct: Math.round(peak * 100),
       dustOpacity: dust,
-      avgRttSec: sumRtt / curve.length,
-      minRttSec: minRtt,
-      maxRttSec: maxRtt,
+      linkRttSec: baseRttSec * weatherFactorFromDust(dust),
       condition,
     });
   }

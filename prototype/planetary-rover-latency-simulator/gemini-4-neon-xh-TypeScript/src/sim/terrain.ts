@@ -34,6 +34,11 @@ export const RF_BLACKOUT_THRESHOLD_DBM = -118;
 export const ROVER_ANTENNA_HEIGHT = 0.018;
 export const BASE_ANTENNA_HEIGHT = 0.055;
 
+/** Free-space path loss the predicted RF map was baked with (dB over 0..600px map) */
+function fsplDb(distPx: number): number {
+  return 20 * Math.log10(1 + distPx * 0.32);
+}
+
 export class PlanetaryMap {
   readonly size = MAP_SIZE;
   readonly seed: number;
@@ -240,7 +245,7 @@ export class PlanetaryMap {
 
         const tz = hm[idx] + ROVER_ANTENNA_HEIGHT;
         // Free-space path loss: gentle realistic curve over 0..600px map
-        const fspl = 20 * Math.log10(1 + dist * 0.32);
+        const fspl = fsplDb(dist);
 
         // Raymarch terrain between Base Station and target pixel for LOS / knife-edge diffraction
         const steps = Math.min(44, Math.max(8, Math.floor(dist * 0.18)));
@@ -355,6 +360,12 @@ export class PlanetaryMap {
     const ix = Math.max(0, Math.min(MAP_SIZE - 1, Math.round(x)));
     const iy = Math.max(0, Math.min(MAP_SIZE - 1, Math.round(y)));
     return this.predictedRadioDbm[iy * MAP_SIZE + ix];
+  }
+
+  /** Relief-only diffraction loss (dB) the baked map adds over free-space path loss at (x, y) */
+  getReliefLossDb(x: number, y: number): number {
+    const dist = Math.hypot(x - this.baseStation.x, y - this.baseStation.y);
+    return Math.max(0, RF_TX_BASE_DBM - fsplDb(dist) - this.getPredictedSignalDbm(x, y));
   }
 
   /** True physical RF signal strength at rover (x, y) = Predicted + unmodeled planetary multipath anomaly */

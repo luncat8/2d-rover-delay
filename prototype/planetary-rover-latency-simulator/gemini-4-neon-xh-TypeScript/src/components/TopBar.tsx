@@ -71,7 +71,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               </span>
             </div>
             <div className="text-[10px] tracking-wide text-slate-400">
-              Deep-Space Surface Link
+              Direct Surface Radio
             </div>
           </div>
         </div>
@@ -97,7 +97,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           </span>
         </div>
 
-        {/* Signal Delay Pill (10..100s RTT) */}
+        {/* Signal Delay Pill (direct-link RTT = distance x weather x obstacle) */}
         <div className="flex items-center gap-2 rounded border border-sky-500/30 bg-sky-950/25 px-2.5 py-1">
           <Radio
             className={`h-3.5 w-3.5 ${

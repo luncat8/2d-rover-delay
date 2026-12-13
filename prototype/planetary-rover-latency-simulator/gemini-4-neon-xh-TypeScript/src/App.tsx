@@ -24,6 +24,9 @@ interface UiSnapshot {
   rttSec: number;
   owltSec: number;
   rttTrend: number;
+  weatherFactor: number;
+  obstacleFactor: number;
+  linkDistPx: number;
   telemetryAgeSec: number;
   reported: RoverState;
   predicted: RoverState;
@@ -47,6 +50,9 @@ function captureSnapshot(sim: MissionSimulation): UiSnapshot {
     rttSec: sim.currentRtt,
     owltSec: sim.currentOwlt,
     rttTrend: sim.currentRttTrend,
+    weatherFactor: sim.currentWeatherFactor,
+    obstacleFactor: sim.currentObstacleFactor,
+    linkDistPx: sim.currentLinkDistPx,
     telemetryAgeSec: sim.telemetryAgeSec,
     reported: sim.lastReported,
     predicted: sim.prediction.stateAtArrival,
@@ -300,12 +306,16 @@ export function App() {
                 simTime={snap.simTime}
                 reportedSimTime={snap.reported.simTime}
                 arrivalSimTime={snap.arrivalTime}
+                rttNowSec={snap.rttSec}
               />
             ) : (
               <CommsLogPanel
                 simTime={snap.simTime}
                 rttSec={snap.rttSec}
                 owltSec={snap.owltSec}
+                weatherFactor={snap.weatherFactor}
+                obstacleFactor={snap.obstacleFactor}
+                linkDistPx={snap.linkDistPx}
                 uplinkQueue={snap.uplinkQueue}
                 downlinkCount={snap.downlinkCount}
                 droppedCount={snap.droppedCount}
