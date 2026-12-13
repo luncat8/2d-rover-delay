@@ -1,0 +1,1009 @@
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import {
+  Compass,
+  Eye,
+  Grid3X3,
+  Layers,
+  MapPin,
+  Navigation,
+  Radio,
+  ShieldAlert,
+  Gauge,
+  Route,
+} from 'lucide-react';
+import { MissionSimulation } from '../sim/engine';
+import {
+  BakedMapLayers,
+  bakeStaticMapLayers,
+  updateMeasuredRfLayer,
+} from '../sim/mapRenderer';
+import { RF_BLACKOUT_THRESHOLD_DBM, RF_WEAK_THRESHOLD_DBM } from '../sim/terrain';
+import {
+  MAP_SIZE,
+  MapLayer,
+  MapOverlays,
+  TerrainProbe,
+} from '../sim/types';
+
+interface MapViewportProps {
+  simRef: React.MutableRefObject<MissionSimulation>;
+  layer: MapLayer;
+  onChangeLayer: (layer: MapLayer) => void;
+  overlays: MapOverlays;
+  onToggleOverlay: (key: keyof MapOverlays) => void;
+  clickMode: 'append' | 'direct';
+  onChangeClickMode: (mode: 'append' | 'direct') => void;
+  targetMaxSpeed: number;
+  onChangeTargetMaxSpeed: (speed: number) => void;
+  onHoverProbe: (probe: TerrainProbe | null) => void;
+  /** Used to know when terrain seed changed */
+  terrainSeed: number;
+}
+
+/** Draw an exact 9px pointing triangle rover icon at screen coordinates (sx, sy) */
+function drawRoverTriangle9px(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  heading: number,
+  opts: {
+    fill: string;
+    stroke: string;
+    dashed?: boolean;
+    alpha?: number;
+  }
+) {
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.rotate(heading);
+  ctx.globalAlpha = opts.alpha ?? 1;
+
+  // Exact 9px length from tip (+4.5) to base (-4.5), sleek 7.6px rear span
+  ctx.beginPath();
+  ctx.moveTo(4.5, 0);
+  ctx.lineTo(-4.5, -3.8);
+  ctx.lineTo(-2.7, 0);
+  ctx.lineTo(-4.5, 3.8);
+  ctx.closePath();
+
+  if (opts.fill !== 'none') {
+    ctx.fillStyle = opts.fill;
+    ctx.fill();
+  }
+  ctx.lineWidth = 1.25;
+  if (opts.dashed) {
+    ctx.setLineDash([2, 1.5]);
+  }
+  ctx.strokeStyle = opts.stroke;
+  ctx.stroke();
+  ctx.restore();
+}
+
+export const MapViewport: React.FC<MapViewportProps> = ({
+  simRef,
+  layer,
+  onChangeLayer,
+  overlays,
+  onToggleOverlay,
+  clickMode,
+  onChangeClickMode,
+  targetMaxSpeed,
+  onChangeTargetMaxSpeed,
+  onHoverProbe,
+  terrainSeed,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bakedRef = useRef<BakedMapLayers | null>(null);
+  const measuredVersionRef = useRef<number>(-1);
+
+  // Aspect-locked square canvas display size in CSS pixels
+  const [canvasSize, setCanvasSize] = useState(512);
+  const [hoverProbe, setHoverProbe] = useState<TerrainProbe | null>(null);
+  const [draggingWpId, setDraggingWpId] = useState<number | null>(null);
+  const [hoveredWpId, setHoveredWpId] = useState<number | null>(null);
+  const lastDragSendMsRef = useRef<number>(0);
+
+  // Keep latest props in refs so 60fps canvas loop doesn't tear down on prop change
+  const layerRef = useRef(layer);
+  layerRef.current = layer;
+  const overlaysRef = useRef(overlays);
+  overlaysRef.current = overlays;
+  const hoveredWpRef = useRef(hoveredWpId);
+  hoveredWpRef.current = hoveredWpId;
+  const draggingWpRef = useRef(draggingWpId);
+  draggingWpRef.current = draggingWpId;
+  const hoverProbeRef = useRef(hoverProbe);
+  hoverProbeRef.current = hoverProbe;
+
+  // Bake static layers whenever planet seed changes
+  useEffect(() => {
+    const sim = simRef.current;
+    bakedRef.current = bakeStaticMapLayers(sim.map);
+    measuredVersionRef.current = sim.measuredRfVersion;
+  }, [terrainSeed, simRef]);
+
+  // Keep strict 1:1 aspect ratio fitted cleanly to viewport container
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      const side = Math.max(260, Math.floor(Math.min(rect.width, rect.height)));
+      setCanvasSize(side);
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Convert pointer event -> 512x512 map coordinates
+  const clientToMap = useCallback(
+    (clientX: number, clientY: number): { x: number; y: number } | null => {
+      const canvas = canvasRef.current;
+      if (!canvas) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const x = ((clientX - rect.left) / rect.width) * MAP_SIZE;
+      const y = ((clientY - rect.top) / rect.height) * MAP_SIZE;
+      if (x < 0 || x > MAP_SIZE || y < 0 || y > MAP_SIZE) return null;
+      return { x, y };
+    },
+    []
+  );
+
+  const findNearestWaypoint = useCallback(
+    (mx: number, my: number): number | null => {
+      const sim = simRef.current;
+      const hitRadiusMap = (12 / Math.max(260, canvasSize)) * MAP_SIZE;
+      let bestId: number | null = null;
+      let bestDist = hitRadiusMap;
+      for (const wp of sim.plannedWaypoints) {
+        const d = Math.hypot(wp.x - mx, wp.y - my);
+        if (d < bestDist) {
+          bestDist = d;
+          bestId = wp.id;
+        }
+      }
+      return bestId;
+    },
+    [canvasSize, simRef]
+  );
+
+  // Pointer interactions: click to set destination, drag route points (auto-send), right-click to remove WP
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pos = clientToMap(e.clientX, e.clientY);
+    if (!pos) return;
+    const sim = simRef.current;
+
+    if (e.button === 2) {
+      // Right-click removes a waypoint if hovering one
+      const wpId = findNearestWaypoint(pos.x, pos.y);
+      if (wpId !== null) {
+        sim.removeWaypoint(wpId);
+        setHoveredWpId(null);
+      }
+      return;
+    }
+
+    if (e.button !== 0) return;
+
+    // Check if grabbing an existing route waypoint
+    const wpId = findNearestWaypoint(pos.x, pos.y);
+    if (wpId !== null) {
+      setDraggingWpId(wpId);
+      lastDragSendMsRef.current = performance.now();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    // Otherwise click sets destination or appends route point (automatic transmit!)
+    if (clickMode === 'direct' && !e.shiftKey) {
+      sim.setDirectDestination(pos.x, pos.y);
+    } else {
+      sim.appendWaypoint(pos.x, pos.y);
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pos = clientToMap(e.clientX, e.clientY);
+    if (!pos) {
+      setHoverProbe(null);
+      onHoverProbe(null);
+      setHoveredWpId(null);
+      return;
+    }
+
+    const sim = simRef.current;
+    const probe = sim.map.probe(pos.x, pos.y);
+    setHoverProbe(probe);
+    onHoverProbe(probe);
+
+    if (draggingWpId !== null) {
+      // Smooth local move + automatic throttled transmit during drag
+      const nowMs = performance.now();
+      const shouldSend = nowMs - lastDragSendMsRef.current >= 220;
+      sim.moveWaypoint(draggingWpId, pos.x, pos.y, shouldSend);
+      if (shouldSend) {
+        lastDragSendMsRef.current = nowMs;
+      }
+      return;
+    }
+
+    setHoveredWpId(findNearestWaypoint(pos.x, pos.y));
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (draggingWpId !== null) {
+      const pos = clientToMap(e.clientX, e.clientY);
+      if (pos) {
+        // Always transmit final exact dropped position automatically
+        simRef.current.moveWaypoint(draggingWpId, pos.x, pos.y, true);
+      }
+      setDraggingWpId(null);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore if already released
+      }
+    }
+  };
+
+  const handlePointerLeave = () => {
+    if (draggingWpId === null) {
+      setHoverProbe(null);
+      onHoverProbe(null);
+      setHoveredWpId(null);
+    }
+  };
+
+  // Dedicated 60fps Canvas Render Loop
+  useEffect(() => {
+    let rafId = 0;
+
+    const render = () => {
+      const canvas = canvasRef.current;
+      const sim = simRef.current;
+      const baked = bakedRef.current;
+
+      if (canvas && baked) {
+        // Update RF Measured bitmap lazily only when new delayed measurements arrive
+        if (measuredVersionRef.current !== sim.measuredRfVersion && baked.seed === sim.map.seed) {
+          updateMeasuredRfLayer(baked, sim.map);
+          measuredVersionRef.current = sim.measuredRfVersion;
+        }
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const cssSide = canvas.clientWidth || canvasSize;
+        const targetW = Math.round(cssSide * dpr);
+        const targetH = Math.round(cssSide * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+        }
+
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.save();
+          ctx.scale(dpr, dpr);
+          const scale = cssSide / MAP_SIZE;
+          const curLayer = layerRef.current;
+          const ov = overlaysRef.current;
+
+          // 1. Base 512x512 map bitmap scaled smoothly preserving 1:1 aspect
+          ctx.imageSmoothingEnabled = true;
+          const baseBitmap =
+            curLayer === 'terrain'
+              ? baked.terrain
+              : curLayer === 'obstacles'
+                ? baked.obstacles
+                : curLayer === 'rf_predicted'
+                  ? baked.rfPredicted
+                  : baked.rfMeasured;
+          ctx.drawImage(baseBitmap, 0, 0, cssSide, cssSide);
+
+          // 2. Optional translucent overlays
+          if (ov.obstaclesTint && curLayer !== 'obstacles') {
+            ctx.drawImage(baked.obstaclesTint, 0, 0, cssSide, cssSide);
+          }
+          if (ov.contours) {
+            ctx.drawImage(baked.contours, 0, 0, cssSide, cssSide);
+          }
+
+          // 3. Optional Coordinate Grid (64px intervals)
+          if (ov.grid) {
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            for (let g = 64; g < MAP_SIZE; g += 64) {
+              const p = g * scale;
+              ctx.moveTo(p, 0);
+              ctx.lineTo(p, cssSide);
+              ctx.moveTo(0, p);
+              ctx.lineTo(cssSide, p);
+            }
+            ctx.stroke();
+          }
+
+          // 4. Base Station & RF Distance Rings
+          const bs = sim.map.baseStation;
+          const bsX = bs.x * scale;
+          const bsY = bs.y * scale;
+
+          if (ov.rfRings || curLayer === 'rf_predicted' || curLayer === 'rf_measured') {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([3, 5]);
+            ctx.font = '500 9px "JetBrains Mono", monospace';
+            ctx.fillStyle = 'rgba(125, 211, 252, 0.55)';
+            for (const r of [100, 200, 300, 400]) {
+              const sr = r * scale;
+              ctx.beginPath();
+              ctx.arc(bsX, bsY, sr, 0, Math.PI * 2);
+              ctx.stroke();
+              const lx = bsX + sr * 0.707;
+              const ly = bsY - sr * 0.707;
+              if (lx > 12 && lx < cssSide - 26 && ly > 12 && ly < cssSide - 12) {
+                ctx.fillText(`${r}px`, lx + 2, ly - 2);
+              }
+            }
+            ctx.restore();
+          }
+
+          // 5. Line-of-Sight Ray from Base Station -> Reported Rover (and hovered point)
+          const rpt = sim.lastReported;
+          const pred = sim.prediction.stateAtArrival;
+
+          if (ov.losRay) {
+            const drawLosLine = (tx: number, ty: number, dbm: number, faint: boolean) => {
+              const color =
+                dbm <= RF_BLACKOUT_THRESHOLD_DBM
+                  ? faint
+                    ? 'rgba(244, 63, 94, 0.45)'
+                    : 'rgba(244, 63, 94, 0.8)'
+                  : dbm <= RF_WEAK_THRESHOLD_DBM
+                    ? faint
+                      ? 'rgba(245, 158, 11, 0.4)'
+                      : 'rgba(245, 158, 11, 0.75)'
+                    : faint
+                      ? 'rgba(52, 211, 153, 0.4)'
+                      : 'rgba(52, 211, 153, 0.72)';
+              ctx.save();
+              ctx.strokeStyle = color;
+              ctx.lineWidth = faint ? 1 : 1.35;
+              ctx.setLineDash(faint ? [3, 4] : [6, 4]);
+              ctx.beginPath();
+              ctx.moveTo(bsX, bsY);
+              ctx.lineTo(tx * scale, ty * scale);
+              ctx.stroke();
+              ctx.restore();
+            };
+
+            drawLosLine(rpt.x, rpt.y, rpt.measuredSignalDbm, false);
+            if (hoverProbeRef.current) {
+              drawLosLine(
+                hoverProbeRef.current.x,
+                hoverProbeRef.current.y,
+                hoverProbeRef.current.predictedDbm,
+                true
+              );
+            }
+          }
+
+          // Animated Uplink Radio Pulse Waves for in-flight commands!
+          if (sim.uplinkQueue.length > 0) {
+            for (const cmd of sim.uplinkQueue) {
+              const total = Math.max(0.1, cmd.arriveAt - cmd.sentAt);
+              const prog = Math.max(0, Math.min(1, (sim.simTime - cmd.sentAt) / total));
+              const txX = bsX + (pred.x * scale - bsX) * prog;
+              const txY = bsY + (pred.y * scale - bsY) * prog;
+
+              // Expanding pulse ring at current wave progress along base->rover link
+              ctx.save();
+              ctx.strokeStyle = `rgba(245, 158, 11, ${0.85 - prog * 0.45})`;
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.arc(txX, txY, 4 + prog * 4, 0, Math.PI * 2);
+              ctx.stroke();
+
+              ctx.fillStyle = '#fbbf24';
+              ctx.beginPath();
+              ctx.arc(txX, txY, 2.2, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.restore();
+            }
+          }
+
+          // 6. Confirmed Historical Breadcrumb Trail (reported by rover)
+          if (sim.reportedTrail.length > 1) {
+            ctx.save();
+            ctx.lineWidth = 1.6;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            for (let i = 1; i < sim.reportedTrail.length; i++) {
+              const a = sim.reportedTrail[i - 1];
+              const b = sim.reportedTrail[i];
+              ctx.strokeStyle = b.overSpeed
+                ? 'rgba(244, 63, 94, 0.72)'
+                : 'rgba(56, 189, 248, 0.45)';
+              ctx.beginPath();
+              ctx.moveTo(a.x * scale, a.y * scale);
+              ctx.lineTo(b.x * scale, b.y * scale);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          // 7. Old/Active Route currently reported on Rover (faint cyan dashed, shows what rover will drop when new CMD hits!)
+          if (rpt.route.length > 0) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+            ctx.lineWidth = 1.2;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(rpt.x * scale, rpt.y * scale);
+            for (const wp of rpt.route) {
+              ctx.lineTo(wp.x * scale, wp.y * scale);
+            }
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // 8. Lag Trajectory Arc: Reported (T - OWLT) -> Est. Now (T) -> Predicted @ RX (T + OWLT)
+          const traj = sim.prediction.trajectory;
+          if (traj.length > 1) {
+            ctx.save();
+            ctx.lineWidth = 2;
+            // Phase 1: Reported -> Est Now (Cyan dotted)
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+            ctx.setLineDash([2, 3]);
+            ctx.beginPath();
+            let started = false;
+            for (const pt of traj) {
+              if (pt.phase === 'to_now') {
+                if (!started) {
+                  ctx.moveTo(pt.x * scale, pt.y * scale);
+                  started = true;
+                } else {
+                  ctx.lineTo(pt.x * scale, pt.y * scale);
+                }
+              }
+            }
+            ctx.stroke();
+
+            // Phase 2: Est Now -> Predicted @ Signal Arrival (Amber dashed)
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.92)';
+            ctx.setLineDash([5, 3]);
+            ctx.beginPath();
+            const nowPt = sim.prediction.stateAtNow;
+            ctx.moveTo(nowPt.x * scale, nowPt.y * scale);
+            for (const pt of traj) {
+              if (pt.phase === 'to_arrival') {
+                ctx.lineTo(pt.x * scale, pt.y * scale);
+              }
+            }
+            ctx.stroke();
+            ctx.restore();
+
+            // Subtle dot at Estimated Now
+            const distGap = Math.hypot(pred.x - rpt.x, pred.y - rpt.y);
+            if (distGap > 3.5) {
+              ctx.save();
+              ctx.fillStyle = '#e2e8f0';
+              ctx.beginPath();
+              ctx.arc(nowPt.x * scale, nowPt.y * scale, 2.3, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.restore();
+            }
+          }
+
+          // 9. Operator's Planned / Transmitted Route Waypoints (Draggable!)
+          const wps = sim.plannedWaypoints;
+          if (wps.length > 0) {
+            ctx.save();
+            // Line from Predicted @ Arrival -> WP1 -> WP2 -> ...
+            ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+            ctx.lineWidth = 1.75;
+            ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            ctx.moveTo(pred.x * scale, pred.y * scale);
+            for (const wp of wps) {
+              ctx.lineTo(wp.x * scale, wp.y * scale);
+            }
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Render each waypoint handle
+            wps.forEach((wp, idx) => {
+              const wx = wp.x * scale;
+              const wy = wp.y * scale;
+              const isHot = wp.id === hoveredWpRef.current || wp.id === draggingWpRef.current;
+              const isFinal = idx === wps.length - 1;
+              const safeHere = sim.map.getSafeSpeed(wp.x, wp.y);
+              const isHazard = safeHere < sim.targetMaxSpeed;
+
+              // Outer halo on hover/drag
+              if (isHot) {
+                ctx.beginPath();
+                ctx.arc(wx, wy, 10, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+                ctx.fill();
+              }
+
+              // Node circle
+              ctx.beginPath();
+              ctx.arc(wx, wy, isHot ? 6.5 : isFinal ? 5.5 : 4.8, 0, Math.PI * 2);
+              ctx.fillStyle = isHazard ? '#f43f5e' : isFinal ? '#f59e0b' : '#0f172a';
+              ctx.fill();
+              ctx.lineWidth = 1.6;
+              ctx.strokeStyle = isHot ? '#fef3c7' : isHazard ? '#fda4af' : '#fbbf24';
+              ctx.stroke();
+
+              // Waypoint number label
+              ctx.font = '600 9px "JetBrains Mono", monospace';
+              ctx.fillStyle = '#fef3c7';
+              ctx.fillText(`W${idx + 1}`, wx + 8, wy - 5);
+            });
+            ctx.restore();
+          }
+
+          // 10. Base Station Beacon Icon
+          ctx.save();
+          ctx.translate(bsX, bsY);
+          // Subtle pulse aura
+          ctx.beginPath();
+          ctx.arc(0, 0, 10, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
+          ctx.fill();
+
+          // Diamond relay icon
+          ctx.beginPath();
+          ctx.moveTo(0, -6.5);
+          ctx.lineTo(6.5, 0);
+          ctx.lineTo(0, 6.5);
+          ctx.lineTo(-6.5, 0);
+          ctx.closePath();
+          ctx.fillStyle = '#064e3b';
+          ctx.fill();
+          ctx.lineWidth = 1.6;
+          ctx.strokeStyle = '#34d399';
+          ctx.stroke();
+
+          ctx.fillStyle = '#6ee7b7';
+          ctx.beginPath();
+          ctx.arc(0, 0, 2, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.font = '700 9px "JetBrains Mono", monospace';
+          ctx.fillStyle = '#a7f3d0';
+          ctx.fillText('BASE', 9, 3);
+          ctx.restore();
+
+          // 11. Optional True Planet Rover Ghost (Debug / Verify Predictor Accuracy)
+          if (ov.showTruth) {
+            const tr = sim.trueRover;
+            drawRoverTriangle9px(ctx, tr.x * scale, tr.y * scale, tr.heading, {
+              fill: 'rgba(16, 185, 129, 0.35)',
+              stroke: '#34d399',
+              alpha: 0.9,
+            });
+          }
+
+          // 12. PREDICTED ROVER AT SIGNAL ARRIVAL (T + OWLT) — 9px Triangle Icon (Amber)
+          const predX = pred.x * scale;
+          const predY = pred.y * scale;
+          // Subtle targeting reticle around predicted position
+          ctx.save();
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 2]);
+          ctx.beginPath();
+          ctx.arc(predX, predY, 8.5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+
+          drawRoverTriangle9px(ctx, predX, predY, pred.heading, {
+            fill: 'rgba(245, 158, 11, 0.35)',
+            stroke: '#fbbf24',
+            dashed: false,
+          });
+
+          // 13. LAST REPORTED ROVER POSITION (T - OWLT) — Exact 9px Triangle Icon (Signal Cyan)
+          const rptX = rpt.x * scale;
+          const rptY = rpt.y * scale;
+          // Subtle glow behind 9px icon for instant legibility
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(rptX, rptY, 7.5, 0, Math.PI * 2);
+          ctx.fillStyle = rpt.overSpeed > 0.04 ? 'rgba(244, 63, 94, 0.25)' : 'rgba(56, 189, 248, 0.22)';
+          ctx.fill();
+          ctx.restore();
+
+          drawRoverTriangle9px(ctx, rptX, rptY, rpt.heading, {
+            fill: rpt.overSpeed > 0.04 ? '#f43f5e' : '#38bdf8',
+            stroke: '#070a10',
+          });
+
+          // Crisp offset micro-tags showing temporal lag directly on map
+          ctx.save();
+          ctx.font = '600 9px "JetBrains Mono", monospace';
+          const ageSec = Math.max(0, sim.simTime - rpt.simTime);
+          const owltSec = sim.currentOwlt;
+
+          const drawPill = (tx: number, ty: number, text: string, bg: string, fg: string) => {
+            const w = ctx.measureText(text).width + 8;
+            const px = Math.max(4, Math.min(cssSide - w - 4, tx));
+            const py = Math.max(12, Math.min(cssSide - 4, ty));
+            ctx.fillStyle = bg;
+            ctx.fillRect(px, py - 9, w, 12);
+            ctx.fillStyle = fg;
+            ctx.fillText(text, px + 4, py);
+          };
+
+          drawPill(
+            rptX + 9,
+            rptY - 5,
+            `RPT -${ageSec.toFixed(0)}s`,
+            'rgba(7, 15, 28, 0.84)',
+            '#38bdf8'
+          );
+
+          // Offset predicted tag cleanly so it doesn't collide when rover is parked
+          const sep = Math.hypot(predX - rptX, predY - rptY);
+          const predTagY = sep < 24 ? predY + 18 : predY - 5;
+          drawPill(
+            predX + 9,
+            predTagY,
+            `PRED +${owltSec.toFixed(0)}s`,
+            'rgba(24, 15, 4, 0.84)',
+            '#fbbf24'
+          );
+          ctx.restore();
+
+          // 13b. On-map top-right live Uplink / Route Status Pill
+          ctx.save();
+          ctx.font = '600 10px "JetBrains Mono", monospace';
+          if (sim.uplinkQueue.length > 0) {
+            const latestCmd = sim.uplinkQueue[sim.uplinkQueue.length - 1];
+            const total = Math.max(0.1, latestCmd.arriveAt - latestCmd.sentAt);
+            const prog = Math.max(0, Math.min(1, (sim.simTime - latestCmd.sentAt) / total));
+            const eta = Math.max(0, latestCmd.arriveAt - sim.simTime);
+            const txt = `TX CMD #${latestCmd.id} • ETA ${eta.toFixed(1)}s`;
+            const tw = ctx.measureText(txt).width + 20;
+            const bx = cssSide - tw - 8;
+            const by = 8;
+            ctx.fillStyle = 'rgba(24, 15, 4, 0.88)';
+            ctx.fillRect(bx, by, tw, 22);
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(bx, by, tw, 22);
+            // Progress underline
+            ctx.fillStyle = '#f59e0b';
+            ctx.fillRect(bx, by + 20, tw * prog, 2);
+            // Pulsing amber dot
+            ctx.beginPath();
+            ctx.arc(bx + 8, by + 10, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#fde68a';
+            ctx.fillText(txt, bx + 15, by + 14);
+          } else if (sim.plannedWaypoints.length === 0 && rpt.route.length === 0) {
+            const txt = 'STANDBY • CLICK MAP TO SEND ROUTE';
+            const tw = ctx.measureText(txt).width + 14;
+            const bx = cssSide - tw - 8;
+            const by = 8;
+            ctx.fillStyle = 'rgba(7, 12, 22, 0.84)';
+            ctx.fillRect(bx, by, tw, 20);
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.4)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(bx, by, tw, 20);
+            ctx.fillStyle = '#7dd3fc';
+            ctx.fillText(txt, bx + 7, by + 13);
+          }
+          ctx.restore();
+
+          // 14. Subtle scale bar (bottom-right)
+          const barMapPx = 50;
+          const barCss = barMapPx * scale;
+          const bx1 = cssSide - 14 - barCss;
+          const by1 = cssSide - 14;
+          ctx.save();
+          ctx.fillStyle = 'rgba(7, 10, 16, 0.72)';
+          ctx.fillRect(bx1 - 6, by1 - 15, barCss + 12, 22);
+          ctx.strokeStyle = '#94a3b8';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(bx1, by1 - 3);
+          ctx.lineTo(bx1, by1);
+          ctx.lineTo(bx1 + barCss, by1);
+          ctx.lineTo(bx1 + barCss, by1 - 3);
+          ctx.stroke();
+          ctx.font = '500 9px "JetBrains Mono", monospace';
+          ctx.fillStyle = '#cbd5e1';
+          ctx.fillText('50 px (50s @ 1px/s)', bx1, by1 - 5);
+          ctx.restore();
+
+          ctx.restore();
+        }
+      }
+
+      rafId = requestAnimationFrame(render);
+    };
+
+    rafId = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(rafId);
+  }, [canvasSize, simRef]);
+
+  const layerTabs: Array<{ id: MapLayer; label: string; icon: React.ReactNode }> = [
+    { id: 'terrain', label: 'Heightmap', icon: <Layers className="h-3.5 w-3.5" /> },
+    { id: 'obstacles', label: 'Obstacles', icon: <ShieldAlert className="h-3.5 w-3.5" /> },
+    { id: 'rf_predicted', label: 'RF Predicted', icon: <Radio className="h-3.5 w-3.5" /> },
+    { id: 'rf_measured', label: 'RF Measured', icon: <Compass className="h-3.5 w-3.5" /> },
+  ];
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col rounded-lg border border-slate-800/90 bg-[#0B101A]">
+      {/* Map Layer & Control Ribbon */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-2.5 py-2">
+        {/* Layer Switcher */}
+        <div className="flex flex-wrap items-center gap-1">
+          {layerTabs.map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => onChangeLayer(tab.id)}
+              className={`flex items-center gap-1.5 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                layer === tab.id
+                  ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/50'
+                  : 'text-slate-400 hover:bg-slate-800/80 hover:text-slate-200'
+              }`}
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Click Mode + Cruise Speed Cap + Overlay Toggles */}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Click behavior toggle */}
+          <div className="flex items-center rounded border border-slate-800 bg-[#070B12] p-0.5 text-[11px]">
+            <button
+              onClick={() => onChangeClickMode('append')}
+              title="Click adds route waypoints; drag any waypoint to move & auto-send"
+              className={`flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                clickMode === 'append'
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Route className="h-3 w-3" />
+              <span>Route</span>
+            </button>
+            <button
+              onClick={() => onChangeClickMode('direct')}
+              title="Click sets single direct destination & auto-sends"
+              className={`flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                clickMode === 'direct'
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <MapPin className="h-3 w-3" />
+              <span>Direct</span>
+            </button>
+          </div>
+
+          {/* Commanded Flat Speed Limit (0.2 .. 1.0 px/s) */}
+          <div
+            className="flex items-center gap-1.5 rounded border border-slate-800 bg-[#070B12] px-2 py-1"
+            title="Commanded flat-ground cruise speed limit (max 1.0 px/s). Lower speed reduces wear over obstacles."
+          >
+            <Gauge className="h-3 w-3 text-slate-400" />
+            <span className="text-[10px] text-slate-400">CAP</span>
+            <input
+              type="range"
+              min={0.2}
+              max={1.0}
+              step={0.05}
+              value={targetMaxSpeed}
+              onChange={(e) => onChangeTargetMaxSpeed(Number(e.target.value))}
+              className="console-slider w-14"
+            />
+            <span className="w-[46px] font-mono text-[10px] font-semibold text-amber-300">
+              {targetMaxSpeed.toFixed(2)}px/s
+            </span>
+          </div>
+
+          {/* Compact overlay toggle buttons */}
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => onToggleOverlay('contours')}
+              title="Toggle elevation contour lines"
+              className={`rounded px-1.5 py-1 font-mono text-[10px] transition-colors ${
+                overlays.contours
+                  ? 'bg-slate-700/90 text-slate-100'
+                  : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              CTR
+            </button>
+            <button
+              onClick={() => onToggleOverlay('obstaclesTint')}
+              title="Overlay boulder safe-speed hazard zones on map"
+              className={`rounded px-1.5 py-1 font-mono text-[10px] transition-colors ${
+                overlays.obstaclesTint
+                  ? 'bg-rose-500/25 text-rose-200'
+                  : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              OBS
+            </button>
+            <button
+              onClick={() => onToggleOverlay('losRay')}
+              title="Toggle Base Station Line-of-Sight ray"
+              className={`rounded px-1.5 py-1 font-mono text-[10px] transition-colors ${
+                overlays.losRay
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              LOS
+            </button>
+            <button
+              onClick={() => onToggleOverlay('grid')}
+              title="Toggle 64px coordinate grid"
+              className={`rounded p-1 transition-colors ${
+                overlays.grid ? 'bg-slate-700 text-slate-200' : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              <Grid3X3 className="h-3 w-3" />
+            </button>
+            <button
+              onClick={() => onToggleOverlay('showTruth')}
+              title="Reveal true planet rover position (verify predictor vs ground truth)"
+              className={`flex items-center gap-1 rounded px-1.5 py-1 font-mono text-[10px] transition-colors ${
+                overlays.showTruth
+                  ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-500/40'
+                  : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              <Eye className="h-3 w-3" />
+              <span className="hidden xl:inline">TRUTH</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Aspect-Locked 1:1 512x512 Canvas Stage */}
+      <div
+        ref={containerRef}
+        className="relative flex min-h-[300px] flex-1 items-center justify-center overflow-hidden bg-[#06090F] p-2"
+      >
+        <div
+          className="relative shadow-[0_0_40px_rgba(0,0,0,0.65)] ring-1 ring-slate-700/80"
+          style={{ width: canvasSize, height: canvasSize }}
+        >
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerLeave={handlePointerLeave}
+            onContextMenu={(e) => e.preventDefault()}
+            style={{
+              width: canvasSize,
+              height: canvasSize,
+              cursor:
+                draggingWpId !== null
+                  ? 'grabbing'
+                  : hoveredWpId !== null
+                    ? 'grab'
+                    : 'crosshair',
+            }}
+            className="block touch-none select-none"
+          />
+
+          {/* Compact Layer Color Legend (bottom-left) */}
+          <div className="pointer-events-none absolute bottom-2 left-2 rounded border border-slate-800/90 bg-[#070A10]/85 px-2 py-1 backdrop-blur-sm">
+            {layer === 'terrain' && (
+              <div className="flex items-center gap-2 font-mono text-[9px] text-slate-300">
+                <span>0.30</span>
+                <div className="h-2 w-20 rounded-sm bg-gradient-to-r from-[#181e2a] via-[#764838] to-[#ae7e62]" />
+                <span>0.70 ELEV</span>
+              </div>
+            )}
+            {layer === 'obstacles' && (
+              <div className="flex items-center gap-2 font-mono text-[9px] text-slate-300">
+                <span>4.0px/s</span>
+                <div className="h-2 w-20 rounded-sm bg-gradient-to-r from-[#28313e] via-[#d79220] to-[#ee304a]" />
+                <span>0.2px/s SAFE</span>
+              </div>
+            )}
+            {(layer === 'rf_predicted' || layer === 'rf_measured') && (
+              <div className="flex items-center gap-2 font-mono text-[9px] text-slate-300">
+                <span>-125</span>
+                <div className="h-2 w-24 rounded-sm bg-gradient-to-r from-[#221430] via-[#e1344e] via-[#f59e16] via-[#2abae8] to-[#10d794]" />
+                <span>-46 dBm</span>
+              </div>
+            )}
+          </div>
+
+          {/* Subtle interaction hint (top-left) */}
+          <div className="pointer-events-none absolute top-2 left-2 flex items-center gap-2 rounded border border-slate-800/80 bg-[#070A10]/80 px-2 py-1 text-[10px] text-slate-300 backdrop-blur-sm">
+            <span className="flex items-center gap-1">
+              <span className="inline-block h-2 w-2 rounded-full bg-sky-400" />
+              Reported
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="inline-block h-2 w-2 rounded-full bg-amber-400" />
+              Predicted @ RX
+            </span>
+            <span className="hidden text-slate-500 sm:inline">
+              • Click map to plot • Drag WP to reroute • Right-click WP to delete
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Live Cursor Terrain Probe Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 bg-[#080C14] px-3 py-1.5 font-mono text-[11px] text-slate-400">
+        {hoverProbe ? (
+          <div className="flex flex-wrap items-center gap-3 tabular-nums">
+            <span>
+              XY <strong className="text-slate-200">{Math.round(hoverProbe.x)}, {Math.round(hoverProbe.y)}</strong>
+            </span>
+            <span>
+              ELEV <strong className="text-slate-200">{hoverProbe.elevation.toFixed(3)}</strong>
+            </span>
+            <span>
+              SAFE{' '}
+              <strong
+                className={
+                  hoverProbe.safeSpeed < targetMaxSpeed
+                    ? 'text-rose-400'
+                    : hoverProbe.safeSpeed < 1.5
+                      ? 'text-amber-300'
+                      : 'text-emerald-400'
+                }
+              >
+                {hoverProbe.safeSpeed.toFixed(2)} px/s
+              </strong>
+            </span>
+            <span>
+              BASE DIST <strong className="text-slate-200">{Math.round(hoverProbe.distanceFromBase)} px</strong>
+            </span>
+            <span>
+              RF PRED{' '}
+              <strong
+                className={
+                  hoverProbe.predictedDbm <= RF_BLACKOUT_THRESHOLD_DBM
+                    ? 'text-rose-400'
+                    : hoverProbe.predictedDbm <= RF_WEAK_THRESHOLD_DBM
+                      ? 'text-amber-300'
+                      : 'text-sky-300'
+                }
+              >
+                {hoverProbe.predictedDbm.toFixed(1)} dBm
+              </strong>
+            </span>
+            <span>
+              RF MEAS{' '}
+              <strong className="text-emerald-300">
+                {hoverProbe.measuredDbm !== null ? `${hoverProbe.measuredDbm.toFixed(1)} dBm` : 'UNSURVEYED'}
+              </strong>
+            </span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 text-slate-500">
+            <Navigation className="h-3 w-3" />
+            <span>512×512 Float32Array Heightmap (0.5 ± 0.2) • Hover terrain to probe elevation, safe speed & RF link</span>
+          </div>
+        )}
+        <div className="text-[10px] text-slate-500">
+          ASPECT 1:1 LOCKED
+        </div>
+      </div>
+    </div>
+  );
+};

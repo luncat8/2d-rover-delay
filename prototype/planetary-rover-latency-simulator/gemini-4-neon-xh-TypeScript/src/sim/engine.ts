@@ -1,0 +1,484 @@
+import {
+  cloneRoverState,
+  cloneWaypoints,
+  createInitialRoverState,
+  FLAT_MAX_ENGINE_SPEED,
+  stepRoverPhysics,
+} from './physics';
+import {
+  getOneWayDelay,
+  getRoundTripDelay,
+  getRttTrend,
+  INITIAL_SIM_TIME,
+} from './solar';
+import { PlanetaryMap } from './terrain';
+import {
+  CommandPacket,
+  CommsEvent,
+  PredictionResult,
+  RoverState,
+  TelemetryPacket,
+  Waypoint,
+} from './types';
+
+const FIXED_PHYSICS_DT = 0.1; // 10 Hz physics steps (identical at 1x or 100x speed)
+const TELEMETRY_EMIT_INTERVAL = 0.35; // emit rover telemetry snapshot every 0.35s sim time
+const PREDICTOR_DT = 0.25; // fast, high-precision forward prediction step
+
+export class MissionSimulation {
+  map: PlanetaryMap;
+  simTime: number;
+  simSpeed = 10; // 1 .. 100x (start at 10x so motion + delay feel lively immediately)
+  paused = false;
+
+  /** Ground-truth rover currently driving on the distant planet */
+  trueRover: RoverState;
+
+  /** Latest telemetry state received on Earth (lagged by OWLT) */
+  lastReported: RoverState;
+
+  /** Forward prediction from lastReported -> now -> command arrival (now + OWLT) */
+  prediction: PredictionResult;
+
+  /** Earth operator's editable waypoints (automatically transmitted on every change) */
+  plannedWaypoints: Waypoint[] = [];
+  targetMaxSpeed = FLAT_MAX_ENGINE_SPEED;
+
+  /** Uplink commands sent from Earth -> Planet */
+  uplinkQueue: CommandPacket[] = [];
+  /** Recent command history for UI log & predictor */
+  commandHistory: CommandPacket[] = [];
+
+  /** Downlink telemetry packets sent from Planet -> Earth */
+  downlinkQueue: TelemetryPacket[] = [];
+
+  /** Historical reported rover positions (confirmed by Earth) */
+  reportedTrail: Array<{ x: number; y: number; dbm: number; overSpeed: boolean }> = [];
+
+  /** Event log for operator console */
+  commsLog: CommsEvent[] = [];
+
+  /** Monotonic counters */
+  private nextWaypointId = 1;
+  private nextCmdId = 1;
+  private nextEventId = 1;
+  private physicsAccumulator = 0;
+  private lastTelemetryEmitTime = 0;
+
+  /** Increments whenever Earth's measured RF grid changes (triggers map canvas update) */
+  measuredRfVersion = 0;
+
+  /** Last time Earth received a valid telemetry packet */
+  lastDownlinkReceivedAt: number;
+  /** Number of dropped packets due to RF blackout */
+  droppedTelemetryCount = 0;
+
+  constructor(seed = 4207) {
+    this.map = new PlanetaryMap(seed);
+    this.simTime = INITIAL_SIM_TIME;
+    this.trueRover = createInitialRoverState(this.map, this.simTime);
+
+    // Seed initial confirmed telemetry at landing site (from T - OWLT)
+    const initOwlt = getOneWayDelay(this.simTime);
+    const rep = cloneRoverState(this.trueRover);
+    rep.simTime = this.simTime - initOwlt;
+    this.lastReported = rep;
+    this.lastDownlinkReceivedAt = this.simTime;
+    this.lastTelemetryEmitTime = this.simTime;
+
+    // Seed landing zone RF measurement
+    this.map.recordMeasuredSignal(rep.x, rep.y, rep.measuredSignalDbm);
+    this.measuredRfVersion++;
+    this.reportedTrail.push({
+      x: rep.x,
+      y: rep.y,
+      dbm: rep.measuredSignalDbm,
+      overSpeed: false,
+    });
+
+    this.addEvent(
+      'RX_APPLIED',
+      `Link acquired with ARES-IV near Base Relay (${Math.round(rep.distanceFromBase)}px, ${rep.measuredSignalDbm.toFixed(1)} dBm).`
+    );
+
+    this.prediction = this.computePrediction();
+  }
+
+  /** Reset with same or new planetary seed */
+  reset(newSeed?: number): void {
+    const seed = newSeed ?? this.map.seed;
+    this.map = new PlanetaryMap(seed);
+    this.simTime = INITIAL_SIM_TIME;
+    this.trueRover = createInitialRoverState(this.map, this.simTime);
+
+    const initOwlt = getOneWayDelay(this.simTime);
+    const rep = cloneRoverState(this.trueRover);
+    rep.simTime = this.simTime - initOwlt;
+    this.lastReported = rep;
+    this.lastDownlinkReceivedAt = this.simTime;
+    this.lastTelemetryEmitTime = this.simTime;
+
+    this.plannedWaypoints = [];
+    this.targetMaxSpeed = FLAT_MAX_ENGINE_SPEED;
+    this.uplinkQueue = [];
+    this.commandHistory = [];
+    this.downlinkQueue = [];
+    this.reportedTrail = [
+      { x: rep.x, y: rep.y, dbm: rep.measuredSignalDbm, overSpeed: false },
+    ];
+    this.commsLog = [];
+    this.nextWaypointId = 1;
+    this.nextCmdId = 1;
+    this.nextEventId = 1;
+    this.physicsAccumulator = 0;
+    this.droppedTelemetryCount = 0;
+
+    this.map.recordMeasuredSignal(rep.x, rep.y, rep.measuredSignalDbm);
+    this.measuredRfVersion++;
+
+    this.addEvent(
+      'RX_APPLIED',
+      `New site #${seed} initialized. RTT ${getRoundTripDelay(this.simTime).toFixed(1)}s.`
+    );
+    this.prediction = this.computePrediction();
+  }
+
+  private addEvent(kind: CommsEvent['kind'], message: string): void {
+    this.commsLog.unshift({
+      id: this.nextEventId++,
+      simTime: this.simTime,
+      kind,
+      message,
+    });
+    if (this.commsLog.length > 60) {
+      this.commsLog.length = 60;
+    }
+  }
+
+  /** Current round-trip delay (10..100s) */
+  get currentRtt(): number {
+    return getRoundTripDelay(this.simTime);
+  }
+
+  /** Current one-way light time (5..50s) */
+  get currentOwlt(): number {
+    return getOneWayDelay(this.simTime);
+  }
+
+  /** Trend of RTT (positive = growing, negative = shrinking) */
+  get currentRttTrend(): number {
+    return getRttTrend(this.simTime);
+  }
+
+  /** Seconds since Earth received the last telemetry update */
+  get telemetryAgeSec(): number {
+    return Math.max(0, this.simTime - this.lastReported.simTime);
+  }
+
+  /** Advance simulation by realElapsedSec (from requestAnimationFrame) */
+  tick(realElapsedSec: number): void {
+    if (this.paused) return;
+    // Cap frame delta to avoid giant jumps if browser tab was backgrounded
+    const clampedReal = Math.min(0.08, Math.max(0, realElapsedSec));
+    const simDelta = clampedReal * this.simSpeed;
+    this.physicsAccumulator += simDelta;
+
+    // Limit max substeps per animation frame for steady 60fps UI even at 100x
+    let steps = 0;
+    const maxSteps = 120;
+    while (this.physicsAccumulator >= FIXED_PHYSICS_DT && steps < maxSteps) {
+      this.stepOnce(FIXED_PHYSICS_DT);
+      this.physicsAccumulator -= FIXED_PHYSICS_DT;
+      steps++;
+    }
+    if (steps === maxSteps) {
+      this.physicsAccumulator = 0;
+    }
+
+    // Recompute Earth-side forward prediction from latest reported telemetry -> T + OWLT
+    this.prediction = this.computePrediction();
+  }
+
+  private stepOnce(dt: number): void {
+    this.simTime += dt;
+
+    // 1. Check Uplink Command arrivals at the Rover!
+    // Rule: "rover discard old commands as soon as receive new. rover drop the rest of the old route immediately"
+    const arrived: CommandPacket[] = [];
+    const stillInFlight: CommandPacket[] = [];
+    for (const cmd of this.uplinkQueue) {
+      if (cmd.arriveAt <= this.simTime) {
+        arrived.push(cmd);
+      } else {
+        stillInFlight.push(cmd);
+      }
+    }
+    this.uplinkQueue = stillInFlight;
+
+    if (arrived.length > 0) {
+      // Sort by newest command id; only apply the latest arrived command and discard older ones immediately
+      arrived.sort((a, b) => a.id - b.id);
+      const newest = arrived[arrived.length - 1];
+      for (let i = 0; i < arrived.length - 1; i++) {
+        arrived[i].status = 'SUPERSEDED';
+      }
+
+      // Rover only receives commands if radio link is not in total blackout (or weak carrier still penetrates for narrowband CMD; let's allow CMD down to -126 dBm while video drops at -118 dBm!)
+      const droppedCount = this.trueRover.route.length;
+      newest.status = 'RECEIVED';
+      this.trueRover.route = cloneWaypoints(newest.waypoints);
+      this.trueRover.targetMaxSpeed = newest.targetMaxSpeed;
+      this.trueRover.lastCmdId = newest.id;
+
+      if (newest.waypoints.length === 0) {
+        this.addEvent(
+          'STOP',
+          `Rover RX CMD #${newest.id}: HALT applied (dropped ${droppedCount} old pts).`
+        );
+      } else if (droppedCount > 0) {
+        this.addEvent(
+          'RX_DISCARD',
+          `Rover RX CMD #${newest.id}: Loaded ${newest.waypoints.length} pt(s), discarded ${droppedCount} old pt(s).`
+        );
+      } else {
+        this.addEvent(
+          'RX_APPLIED',
+          `Rover RX CMD #${newest.id}: Navigating ${newest.waypoints.length} waypoint(s).`
+        );
+      }
+    }
+
+    // 2. Step True Rover physics on the planet
+    this.trueRover = stepRoverPhysics(this.trueRover, this.map, dt, false);
+
+    // 3. Rover emits periodic downlink telemetry + video frame packets
+    if (this.simTime - this.lastTelemetryEmitTime >= TELEMETRY_EMIT_INTERVAL) {
+      this.lastTelemetryEmitTime = this.simTime;
+      if (this.trueRover.radioLinkOk) {
+        const owlt = getOneWayDelay(this.simTime);
+        const linkQuality = Math.max(
+          0,
+          Math.min(1, (this.trueRover.measuredSignalDbm - -118) / (-48 - -118))
+        );
+        this.downlinkQueue.push({
+          emittedAt: this.simTime,
+          arriveAt: this.simTime + owlt,
+          state: cloneRoverState(this.trueRover),
+          linkQuality,
+        });
+      } else {
+        this.droppedTelemetryCount++;
+      }
+    }
+
+    // 4. Deliver Downlink Telemetry packets arriving at Earth
+    while (this.downlinkQueue.length > 0 && this.downlinkQueue[0].arriveAt <= this.simTime) {
+      const pkt = this.downlinkQueue.shift()!;
+      this.lastReported = pkt.state;
+      this.lastDownlinkReceivedAt = this.simTime;
+
+      // Record measured RF reading into Earth's surveyed RF map (strictly delayed!)
+      const changed = this.map.recordMeasuredSignal(
+        pkt.state.x,
+        pkt.state.y,
+        pkt.state.measuredSignalDbm
+      );
+      if (changed) {
+        this.measuredRfVersion++;
+      }
+
+      // Append to confirmed breadcrumb trail if moved >= 1.8px
+      const lastPt = this.reportedTrail[this.reportedTrail.length - 1];
+      if (!lastPt || Math.hypot(pkt.state.x - lastPt.x, pkt.state.y - lastPt.y) >= 1.8) {
+        this.reportedTrail.push({
+          x: pkt.state.x,
+          y: pkt.state.y,
+          dbm: pkt.state.measuredSignalDbm,
+          overSpeed: pkt.state.overSpeed > 0.04,
+        });
+        if (this.reportedTrail.length > 1200) {
+          this.reportedTrail.shift();
+        }
+      }
+
+      // Prune completed waypoints from operator's map ONLY once rover has confirmed latest command
+      const latestSentId = this.nextCmdId - 1;
+      if (
+        latestSentId > 0 &&
+        this.lastReported.lastCmdId >= latestSentId &&
+        this.plannedWaypoints.length > 0
+      ) {
+        const activeIds = new Set(this.lastReported.route.map((w) => w.id));
+        this.plannedWaypoints = this.plannedWaypoints.filter((w) => activeIds.has(w.id));
+      }
+    }
+  }
+
+  // --- Operator Interactive Commands (Automatic Send!) ---
+
+  /** Set a single direct destination (replaces planned route and auto-sends) */
+  setDirectDestination(x: number, y: number): void {
+    const cx = Math.max(6, Math.min(505, x));
+    const cy = Math.max(6, Math.min(505, y));
+    this.plannedWaypoints = [{ id: this.nextWaypointId++, x: cx, y: cy }];
+    this.transmitRouteCommand(`Direct target (${Math.round(cx)}, ${Math.round(cy)})`);
+  }
+
+  /** Append a new waypoint to the route and auto-send */
+  appendWaypoint(x: number, y: number): void {
+    const cx = Math.max(6, Math.min(505, x));
+    const cy = Math.max(6, Math.min(505, y));
+    this.plannedWaypoints = [
+      ...this.plannedWaypoints,
+      { id: this.nextWaypointId++, x: cx, y: cy },
+    ];
+    this.transmitRouteCommand(
+      `Route ${this.plannedWaypoints.length} pts -> (${Math.round(cx)}, ${Math.round(cy)})`
+    );
+  }
+
+  /** Move an existing route point on the map; optionally send immediately */
+  moveWaypoint(id: number, x: number, y: number, autoSend = true): void {
+    const cx = Math.max(6, Math.min(505, x));
+    const cy = Math.max(6, Math.min(505, y));
+    let found = false;
+    this.plannedWaypoints = this.plannedWaypoints.map((wp) => {
+      if (wp.id === id) {
+        found = true;
+        return { ...wp, x: cx, y: cy };
+      }
+      return wp;
+    });
+    if (found && autoSend) {
+      this.transmitRouteCommand(`Moved WP -> (${Math.round(cx)}, ${Math.round(cy)})`);
+    }
+  }
+
+  /** Delete a waypoint and auto-send updated route */
+  removeWaypoint(id: number): void {
+    const next = this.plannedWaypoints.filter((wp) => wp.id !== id);
+    if (next.length !== this.plannedWaypoints.length) {
+      this.plannedWaypoints = next;
+      this.transmitRouteCommand(
+        next.length === 0 ? 'Cleared route (STOP)' : `Removed WP (${next.length} left)`
+      );
+    }
+  }
+
+  /** Clear all waypoints and immediately send STOP command */
+  clearRouteAndStop(): void {
+    this.plannedWaypoints = [];
+    this.transmitRouteCommand('HALT / Clear route');
+  }
+
+  /** Update commanded flat max speed (0.2 .. 1.0 px/s) and auto-send */
+  setTargetMaxSpeed(speedPxPerSec: number): void {
+    this.targetMaxSpeed = Math.max(0.2, Math.min(FLAT_MAX_ENGINE_SPEED, speedPxPerSec));
+    this.transmitRouteCommand(`Speed cap ${this.targetMaxSpeed.toFixed(2)} px/s`);
+  }
+
+  /** Internal helper to package & transmit current planned route immediately */
+  private transmitRouteCommand(label: string): void {
+    const owlt = getOneWayDelay(this.simTime);
+    const packet: CommandPacket = {
+      id: this.nextCmdId++,
+      sentAt: this.simTime,
+      oneWayDelay: owlt,
+      arriveAt: this.simTime + owlt,
+      waypoints: cloneWaypoints(this.plannedWaypoints),
+      targetMaxSpeed: this.targetMaxSpeed,
+      status: 'IN_FLIGHT',
+      label,
+    };
+
+    this.uplinkQueue.push(packet);
+    this.commandHistory.unshift(packet);
+    if (this.commandHistory.length > 120) {
+      this.commandHistory.length = 120;
+    }
+
+    this.addEvent(
+      'TX_SENT',
+      `TX CMD #${packet.id}: ${label} (OWLT ${owlt.toFixed(1)}s)`
+    );
+
+    // Immediately refresh prediction so the operator sees predicted state respond right away
+    this.prediction = this.computePrediction();
+  }
+
+  /**
+   * Forward-predicts the rover's state from Earth's `lastReported` telemetry (T - OWLT)
+   * forward through all already-transmitted commands that arrive before `T_now + OWLT(T_now)`.
+   * Returns exact predicted state at `T_now` AND at `T_arrival = T_now + OWLT(T_now)`
+   * (where the rover will be when a command transmitted RIGHT NOW reaches it!).
+   */
+  computePrediction(): PredictionResult {
+    const tNow = this.simTime;
+    const tArrival = tNow + getOneWayDelay(tNow);
+    const tStart = this.lastReported.simTime;
+
+    // Collect all commands known to Earth that were sent and arrive in (tStart, tArrival]
+    // and haven't already been applied in lastReported!
+    const relevantCmds = this.commandHistory
+      .filter(
+        (c) =>
+          c.id > this.lastReported.lastCmdId &&
+          c.arriveAt > tStart - 0.001 &&
+          c.arriveAt <= tArrival + 0.001
+      )
+      .sort((a, b) => a.arriveAt - b.arriveAt || a.id - b.id);
+
+    let simState = cloneRoverState(this.lastReported);
+    let stateAtNow = cloneRoverState(this.lastReported);
+    let capturedNow = false;
+    let cmdCursor = 0;
+
+    const trajectory: PredictionResult['trajectory'] = [
+      { x: simState.x, y: simState.y, t: simState.simTime, phase: 'to_now' },
+    ];
+
+    const totalHorizon = Math.max(0, tArrival - tStart);
+    const maxIter = Math.min(700, Math.ceil(totalHorizon / PREDICTOR_DT) + 4);
+
+    for (let iter = 0; iter < maxIter && simState.simTime < tArrival - 1e-4; iter++) {
+      const remaining = tArrival - simState.simTime;
+      const dt = Math.min(PREDICTOR_DT, remaining);
+      const nextT = simState.simTime + dt;
+
+      // Apply any in-flight command whose arrival time falls within this step
+      while (cmdCursor < relevantCmds.length && relevantCmds[cmdCursor].arriveAt <= nextT + 1e-4) {
+        const cmd = relevantCmds[cmdCursor++];
+        simState.route = cloneWaypoints(cmd.waypoints);
+        simState.targetMaxSpeed = cmd.targetMaxSpeed;
+        simState.lastCmdId = cmd.id;
+      }
+
+      simState = stepRoverPhysics(simState, this.map, dt, true);
+
+      if (!capturedNow && simState.simTime >= tNow - 1e-4) {
+        stateAtNow = cloneRoverState(simState);
+        capturedNow = true;
+      }
+
+      if (iter % 2 === 0 || simState.simTime >= tArrival - 1e-3) {
+        trajectory.push({
+          x: simState.x,
+          y: simState.y,
+          t: simState.simTime,
+          phase: simState.simTime <= tNow ? 'to_now' : 'to_arrival',
+        });
+      }
+    }
+
+    if (!capturedNow) {
+      stateAtNow = cloneRoverState(simState);
+    }
+
+    return {
+      arrivalTime: tArrival,
+      stateAtNow,
+      stateAtArrival: simState,
+      trajectory,
+    };
+  }
+}

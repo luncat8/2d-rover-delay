@@ -1,0 +1,290 @@
+import React, { useMemo, useState } from 'react';
+import { Calendar, Sun, CloudFog } from 'lucide-react';
+import {
+  buildSolCalendar,
+  getSolTimeInfo,
+  sampleSolLightCurve,
+  SOL_DURATION_SEC,
+} from '../sim/solar';
+
+interface LightCalendarPanelProps {
+  simTime: number;
+  reportedSimTime: number;
+  arrivalSimTime: number;
+}
+
+export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
+  simTime,
+  reportedSimTime,
+  arrivalSimTime,
+}) => {
+  const currentSolInfo = getSolTimeInfo(simTime);
+  const [selectedSol, setSelectedSol] = useState<number | null>(null);
+
+  const activeSol = selectedSol ?? currentSolInfo.sol;
+  const calendarStartSol = Math.max(1, currentSolInfo.sol - 1);
+
+  const calendar = useMemo(
+    () => buildSolCalendar(calendarStartSol, 8),
+    [calendarStartSol]
+  );
+
+  const curve = useMemo(() => sampleSolLightCurve(activeSol, 72), [activeSol]);
+
+  // SVG chart geometry
+  const W = 340;
+  const H = 108;
+  const padL = 26;
+  const padR = 26;
+  const padT = 10;
+  const padB = 18;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const xOfHour = (hr: number) => padL + (hr / 24) * plotW;
+  const yOfSun = (ins: number) => padT + plotH * (1 - ins);
+  const yOfRtt = (rtt: number) => padT + plotH * (1 - (rtt - 10) / 90);
+
+  const sunLinePath = curve
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOfHour(pt.hour).toFixed(1)},${yOfSun(pt.insolation).toFixed(1)}`)
+    .join(' ');
+  const sunAreaPath = `${sunLinePath} L${(padL + plotW).toFixed(1)},${(padT + plotH).toFixed(1)} L${padL},${(padT + plotH).toFixed(1)} Z`;
+  const rttLinePath = curve
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'}${xOfHour(pt.hour).toFixed(1)},${yOfRtt(pt.rtt).toFixed(1)}`)
+    .join(' ');
+
+  // Time markers if viewing current Sol
+  const solStart = (activeSol - 1) * SOL_DURATION_SEC;
+  const solEnd = activeSol * SOL_DURATION_SEC;
+
+  const markerX = (t: number): number | null => {
+    if (t < solStart || t > solEnd) return null;
+    const hr = ((t - solStart) / SOL_DURATION_SEC) * 24;
+    return xOfHour(hr);
+  };
+
+  const rptX = markerX(reportedSimTime);
+  const nowX = markerX(simTime);
+  const arrX = markerX(arrivalSimTime);
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      {/* 24h Sol Solar Light & RTT Chart */}
+      <div className="rounded-lg border border-slate-800/90 bg-[#0B101A] p-2.5">
+        <div className="mb-1.5 flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate-200">
+            <Sun className="h-3.5 w-3.5 text-amber-400" />
+            <span>SOL {String(activeSol).padStart(2, '0')} LIGHT CHART</span>
+            {activeSol !== currentSolInfo.sol && (
+              <button
+                onClick={() => setSelectedSol(null)}
+                className="rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[9px] text-sky-300 hover:bg-sky-500/30"
+              >
+                LIVE SOL
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2 font-mono text-[9px]">
+            <span className="text-amber-300">■ SOLAR %</span>
+            <span className="text-sky-400">--- RTT (10–100s)</span>
+          </div>
+        </div>
+
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          className="h-[112px] w-full rounded bg-[#070B12] ring-1 ring-slate-800/80"
+        >
+          <defs>
+            <linearGradient id="solarAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#f59e0b" stopOpacity="0.45" />
+              <stop offset="100%" stopColor="#f59e0b" stopOpacity="0.02" />
+            </linearGradient>
+          </defs>
+
+          {/* Night bands (00..06, 18..24 approximate backdrop) */}
+          <rect x={padL} y={padT} width={plotW * 0.25} height={plotH} fill="rgba(15, 23, 42, 0.55)" />
+          <rect
+            x={padL + plotW * 0.75}
+            y={padT}
+            width={plotW * 0.25}
+            height={plotH}
+            fill="rgba(15, 23, 42, 0.55)"
+          />
+
+          {/* Horizontal gridlines */}
+          {[0, 0.5, 1].map((f) => (
+            <line
+              key={f}
+              x1={padL}
+              x2={padL + plotW}
+              y1={padT + plotH * f}
+              y2={padT + plotH * f}
+              stroke="rgba(148,163,184,0.12)"
+              strokeWidth="1"
+            />
+          ))}
+
+          {/* Solar insolation area + curve */}
+          <path d={sunAreaPath} fill="url(#solarAreaGrad)" />
+          <path d={sunLinePath} fill="none" stroke="#fbbf24" strokeWidth="1.6" />
+
+          {/* Orbital RTT delay curve */}
+          <path
+            d={rttLinePath}
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="1.2"
+            strokeDasharray="3 3"
+            opacity="0.85"
+          />
+
+          {/* Live temporal cursors: Reported (-OWLT), Present (Now), Signal Arrival (+OWLT) */}
+          {rptX !== null && (
+            <line
+              x1={rptX}
+              x2={rptX}
+              y1={padT}
+              y2={padT + plotH}
+              stroke="#38bdf8"
+              strokeWidth="1.2"
+              strokeDasharray="2 2"
+            />
+          )}
+          {nowX !== null && (
+            <line
+              x1={nowX}
+              x2={nowX}
+              y1={padT}
+              y2={padT + plotH}
+              stroke="#e2e8f0"
+              strokeWidth="1.4"
+            />
+          )}
+          {arrX !== null && (
+            <line
+              x1={arrX}
+              x2={arrX}
+              y1={padT}
+              y2={padT + plotH}
+              stroke="#f59e0b"
+              strokeWidth="1.2"
+              strokeDasharray="2 2"
+            />
+          )}
+
+          {/* Axis Labels */}
+          <g fontFamily="JetBrains Mono, monospace" fontSize="8" fill="#64748b">
+            <text x={padL - 3} y={padT + 5} textAnchor="end" fill="#fbbf24">
+              100
+            </text>
+            <text x={padL - 3} y={padT + plotH * 0.5 + 3} textAnchor="end">
+              50
+            </text>
+            <text x={padL - 3} y={padT + plotH} textAnchor="end">
+              0%
+            </text>
+
+            <text x={padL + plotW + 3} y={padT + 5} textAnchor="start" fill="#38bdf8">
+              100s
+            </text>
+            <text x={padL + plotW + 3} y={padT + plotH} textAnchor="start" fill="#38bdf8">
+              10s
+            </text>
+
+            {[0, 6, 12, 18, 24].map((hr) => (
+              <text key={hr} x={xOfHour(hr)} y={H - 4} textAnchor="middle">
+                {String(hr).padStart(2, '0')}h
+              </text>
+            ))}
+          </g>
+        </svg>
+
+        <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-slate-400">
+          <span>
+            <span className="text-sky-400">│</span> RPT{' '}
+            <span className="text-slate-200">│</span> NOW{' '}
+            <span className="text-amber-400">│</span> @RX
+          </span>
+          <span>
+            DUST τ {(currentSolInfo.dustOpacity * 100).toFixed(0)}% • SOL LEN 15m
+          </span>
+        </div>
+      </div>
+
+      {/* Multi-Sol Planetary Light & Orbital Calendar */}
+      <div className="rounded-lg border border-slate-800/90 bg-[#0B101A] p-2.5">
+        <div className="mb-2 flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate-200">
+            <Calendar className="h-3.5 w-3.5 text-sky-400" />
+            <span>SOL LIGHT & RTT CALENDAR</span>
+          </div>
+          <span className="font-mono text-[10px] text-slate-500">Click Sol to inspect</span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          {calendar.map((entry) => {
+            const isCurrent = entry.sol === currentSolInfo.sol;
+            const isSelected = entry.sol === activeSol;
+            return (
+              <button
+                key={entry.sol}
+                onClick={() =>
+                  setSelectedSol(entry.sol === currentSolInfo.sol ? null : entry.sol)
+                }
+                className={`flex flex-col gap-1 rounded border p-2 text-left transition-colors ${
+                  isSelected
+                    ? 'border-amber-400/60 bg-amber-500/10'
+                    : isCurrent
+                      ? 'border-sky-500/50 bg-sky-950/25'
+                      : 'border-slate-800 bg-[#070B12] hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between font-mono text-[10px]">
+                  <span className="font-bold text-slate-200">
+                    SOL {String(entry.sol).padStart(2, '0')}
+                    {isCurrent && (
+                      <span className="ml-1 rounded bg-sky-500/25 px-1 text-[8px] text-sky-300">
+                        NOW
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={`flex items-center gap-0.5 text-[9px] ${
+                      entry.condition === 'CLEAR'
+                        ? 'text-emerald-400'
+                        : entry.condition === 'LIGHT_HAZE'
+                          ? 'text-amber-300'
+                          : 'text-rose-300'
+                    }`}
+                  >
+                    {entry.condition === 'CLEAR' ? (
+                      <Sun className="h-2.5 w-2.5" />
+                    ) : (
+                      <CloudFog className="h-2.5 w-2.5" />
+                    )}
+                    {entry.peakSolarPct}%
+                  </span>
+                </div>
+
+                {/* Daylight proportion micro-bar */}
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-900">
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-500/80 to-yellow-300/90"
+                    style={{ width: `${Math.round(entry.daylightFraction * 100)}%` }}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between font-mono text-[9px] text-slate-400 tabular-nums">
+                  <span>DAY {(entry.daylightFraction * 24).toFixed(1)}h</span>
+                  <span className="text-sky-300">
+                    RTT {Math.round(entry.minRttSec)}–{Math.round(entry.maxRttSec)}s
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};
