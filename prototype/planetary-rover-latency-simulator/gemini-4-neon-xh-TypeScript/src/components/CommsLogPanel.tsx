@@ -13,6 +13,7 @@ interface CommsLogPanelProps {
   uplinkQueue: CommandPacket[];
   downlinkCount: number;
   droppedCount: number;
+  staleCount: number;
   events: CommsEvent[];
 }
 
@@ -26,6 +27,7 @@ export const CommsLogPanel: React.FC<CommsLogPanelProps> = ({
   uplinkQueue,
   downlinkCount,
   droppedCount,
+  staleCount,
   events,
 }) => {
   const rttNorm = Math.max(0, Math.min(100, (rttSec / 200) * 100));
@@ -90,6 +92,15 @@ export const CommsLogPanel: React.FC<CommsLogPanelProps> = ({
             <div className={`font-semibold ${droppedCount > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
               {droppedCount}
             </div>
+          </div>
+        </div>
+
+        <div className="mt-1.5 rounded bg-[#070B12] px-2 py-1 ring-1 ring-slate-800/80">
+          <div className="flex items-center justify-between font-mono text-[10px] tabular-nums">
+            <span className="text-[9px] text-slate-500">OUT-OF-ORDER SKIPPED (timestamp guard)</span>
+            <span className={`font-semibold ${staleCount > 0 ? 'text-amber-300' : 'text-emerald-400'}`}>
+              {staleCount}
+            </span>
           </div>
         </div>
       </div>

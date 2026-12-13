@@ -72,6 +72,8 @@ export class MissionSimulation {
   lastDownlinkReceivedAt: number;
   /** Number of dropped packets due to RF blackout */
   droppedTelemetryCount = 0;
+  /** Packets that arrived out of order and were skipped by the timestamp guard */
+  staleTelemetryCount = 0;
 
   constructor(seed = 4207) {
     this.map = new PlanetaryMap(seed);
@@ -133,6 +135,7 @@ export class MissionSimulation {
     this.nextEventId = 1;
     this.physicsAccumulator = 0;
     this.droppedTelemetryCount = 0;
+    this.staleTelemetryCount = 0;
 
     this.map.recordMeasuredSignal(rep.x, rep.y, rep.measuredSignalDbm);
     this.measuredRfVersion++;
@@ -263,32 +266,41 @@ export class MissionSimulation {
         arrived[i].status = 'SUPERSEDED';
       }
 
-      // The rover knows which points it already solved; Earth does not until the next downlink. Skip them
-      // so an update continues the mission instead of reversing into finished waypoints.
-      const droppedCount = this.trueRover.route.length;
-      const wanted = newest.waypoints.length;
-      const kept = dropSolvedWaypoints(this.trueRover, newest.waypoints);
-      const skipCount = wanted - kept.length;
-      const suffix = skipCount > 0 ? `, ${skipCount} already-solved pt(s) skipped` : '';
-      newest.status = 'RECEIVED';
-      newest.appliedAt = this.simTime;
-      this.trueRover.route = kept;
-      this.trueRover.targetMaxSpeed = newest.targetMaxSpeed;
-      this.trueRover.lastCmdId = newest.id;
-
-      if (kept.length === 0) {
-        const why = skipCount > 0 ? `all ${wanted} pt(s) already solved` : `dropped ${droppedCount} old pt(s)`;
-        this.addEvent('STOP', `Rover RX CMD #${newest.id}: HALT (${why}).`);
-      } else if (droppedCount > 0) {
+      // Out-of-order guard: an older command that outlived a newer one never reverts the route
+      if (newest.id <= this.trueRover.lastCmdId) {
+        newest.status = 'SUPERSEDED';
         this.addEvent(
           'RX_DISCARD',
-          `Rover RX CMD #${newest.id}: Loaded ${kept.length} pt(s), discarded ${droppedCount} old pt(s)${suffix}.`
+          `Rover RX stale CMD #${newest.id}: already at CMD #${this.trueRover.lastCmdId}, discarded.`
         );
       } else {
-        this.addEvent(
-          'RX_APPLIED',
-          `Rover RX CMD #${newest.id}: Navigating ${kept.length} waypoint(s)${suffix}.`
-        );
+        // The rover knows which points it already solved; Earth does not until the next downlink. Skip them
+        // so an update continues the mission instead of reversing into finished waypoints.
+        const droppedCount = this.trueRover.route.length;
+        const wanted = newest.waypoints.length;
+        const kept = dropSolvedWaypoints(this.trueRover, newest.waypoints);
+        const skipCount = wanted - kept.length;
+        const suffix = skipCount > 0 ? `, ${skipCount} already-solved pt(s) skipped` : '';
+        newest.status = 'RECEIVED';
+        newest.appliedAt = this.simTime;
+        this.trueRover.route = kept;
+        this.trueRover.targetMaxSpeed = newest.targetMaxSpeed;
+        this.trueRover.lastCmdId = newest.id;
+
+        if (kept.length === 0) {
+          const why = skipCount > 0 ? `all ${wanted} pt(s) already solved` : `dropped ${droppedCount} old pt(s)`;
+          this.addEvent('STOP', `Rover RX CMD #${newest.id}: HALT (${why}).`);
+        } else if (droppedCount > 0) {
+          this.addEvent(
+            'RX_DISCARD',
+            `Rover RX CMD #${newest.id}: Loaded ${kept.length} pt(s), discarded ${droppedCount} old pt(s)${suffix}.`
+          );
+        } else {
+          this.addEvent(
+            'RX_APPLIED',
+            `Rover RX CMD #${newest.id}: Navigating ${kept.length} waypoint(s)${suffix}.`
+          );
+        }
       }
     }
 
@@ -315,37 +327,52 @@ export class MissionSimulation {
       }
     }
 
-    // 4. Deliver Downlink Telemetry packets arriving at Earth
-    while (this.downlinkQueue.length > 0 && this.downlinkQueue[0].arriveAt <= this.simTime) {
-      const pkt = this.downlinkQueue.shift()!;
-      this.lastReported = pkt.state;
-      this.lastDownlinkReceivedAt = this.simTime;
-
-      // Record measured RF reading into Earth's surveyed RF map (strictly delayed!)
-      const changed = this.map.recordMeasuredSignal(
-        pkt.state.x,
-        pkt.state.y,
-        pkt.state.measuredSignalDbm
-      );
-      if (changed) {
-        this.measuredRfVersion++;
+    // 4. Deliver Downlink Telemetry packets arriving at Earth. Variable delays can reorder them:
+    // scan the whole queue (the head would block ready packets) and apply only timestamps newer
+    // than the current report — Earth's state never travels backwards.
+    if (this.downlinkQueue.length > 0) {
+      const ready: TelemetryPacket[] = [];
+      const pending: TelemetryPacket[] = [];
+      for (const pkt of this.downlinkQueue) {
+        (pkt.arriveAt <= this.simTime ? ready : pending).push(pkt);
       }
+      this.downlinkQueue = pending;
+      ready.sort((a, b) => a.arriveAt - b.arriveAt);
 
-      // Append to confirmed breadcrumb trail if moved >= 1.8px
-      const lastPt = this.reportedTrail[this.reportedTrail.length - 1];
-      if (!lastPt || Math.hypot(pkt.state.x - lastPt.x, pkt.state.y - lastPt.y) >= 1.8) {
-        this.reportedTrail.push({
-          x: pkt.state.x,
-          y: pkt.state.y,
-          dbm: pkt.state.measuredSignalDbm,
-          overSpeed: pkt.state.overSpeed > 0.04,
-        });
-        if (this.reportedTrail.length > 1200) {
-          this.reportedTrail.shift();
+      for (const pkt of ready) {
+        if (pkt.emittedAt <= this.lastReported.simTime) {
+          this.staleTelemetryCount++;
+          continue;
         }
-      }
+        this.lastReported = pkt.state;
+        this.lastDownlinkReceivedAt = this.simTime;
 
-      this.pruneConfirmedWaypoints();
+        // Record measured RF reading into Earth's surveyed RF map (strictly delayed!)
+        const changed = this.map.recordMeasuredSignal(
+          pkt.state.x,
+          pkt.state.y,
+          pkt.state.measuredSignalDbm
+        );
+        if (changed) {
+          this.measuredRfVersion++;
+        }
+
+        // Append to confirmed breadcrumb trail if moved >= 1.8px
+        const lastPt = this.reportedTrail[this.reportedTrail.length - 1];
+        if (!lastPt || Math.hypot(pkt.state.x - lastPt.x, pkt.state.y - lastPt.y) >= 1.8) {
+          this.reportedTrail.push({
+            x: pkt.state.x,
+            y: pkt.state.y,
+            dbm: pkt.state.measuredSignalDbm,
+            overSpeed: pkt.state.overSpeed > 0.04,
+          });
+          if (this.reportedTrail.length > 1200) {
+            this.reportedTrail.shift();
+          }
+        }
+
+        this.pruneConfirmedWaypoints();
+      }
     }
   }
 

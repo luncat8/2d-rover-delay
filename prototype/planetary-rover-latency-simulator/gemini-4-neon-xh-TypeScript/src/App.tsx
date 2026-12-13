@@ -34,6 +34,7 @@ interface UiSnapshot {
   uplinkQueue: CommandPacket[];
   downlinkCount: number;
   droppedCount: number;
+  staleCount: number;
   events: CommsEvent[];
   measuredCells: number;
   measuredDeltaMean: number;
@@ -60,6 +61,7 @@ function captureSnapshot(sim: MissionSimulation): UiSnapshot {
     uplinkQueue: [...sim.uplinkQueue],
     downlinkCount: sim.downlinkQueue.length,
     droppedCount: sim.droppedTelemetryCount,
+    staleCount: sim.staleTelemetryCount,
     events: [...sim.commsLog],
     measuredCells: sim.map.measuredCells,
     measuredDeltaMean: meanDelta,
@@ -319,6 +321,7 @@ export function App() {
                 uplinkQueue={snap.uplinkQueue}
                 downlinkCount={snap.downlinkCount}
                 droppedCount={snap.droppedCount}
+                staleCount={snap.staleCount}
                 events={snap.events}
               />
             )}
