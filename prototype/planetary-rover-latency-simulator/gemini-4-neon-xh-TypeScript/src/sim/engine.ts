@@ -461,25 +461,26 @@ export class MissionSimulation {
   // --- Operator Interactive Commands (Automatic Send!) ---
 
   /**
-   * Recall to the base station by retracing confirmed ground. The reversed trail is sent with fresh ids:
-   * the old points are in `solvedWaypoints`, so the rover would skip them and drive straight home.
+   * Recall to the base station by retracing the confirmed history trail, newest point first —
+   * the actual driven path, no straight-line shortcuts. Fresh ids throughout: old ids are solved
+   * and would be skipped.
    */
   commandRoverHome(): void {
     const home = this.map.baseStation;
-    const reversed = cloneWaypoints(this.doneWaypoints).reverse();
+    const trail = this.reportedTrail;
     const route: Waypoint[] = [];
-    for (let i = reversed.length - 1; i >= 0; i--) {
-      route.push({ id: this.nextWaypointId++, x: reversed[i].x, y: reversed[i].y });
+    for (let i = trail.length - 1; i >= 0; i--) {
+      route.push({
+        id: this.nextWaypointId++,
+        x: Math.round(trail[i].x),
+        y: Math.round(trail[i].y),
+      });
     }
     route.push({ id: this.nextWaypointId++, x: Math.round(home.x), y: Math.round(home.y) });
 
-    if (route.length === 1) {
-      this.setDirectDestination(route[0].x, route[0].y);
-      return;
-    }
     this.plannedWaypoints = route;
     this.transmitRouteCommand(
-      `RETURN via ${route.length - 1} solved pt(s) -> BASE (${Math.round(home.x)}, ${Math.round(home.y)})`
+      `RETURN via ${route.length - 1} history pt(s) -> BASE (${Math.round(home.x)}, ${Math.round(home.y)})`
     );
   }
 

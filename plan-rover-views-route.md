@@ -33,8 +33,10 @@ to re-solve them.
   the replacement and the rover keeps rolling instead of stopping and restarting.
 - Earth prunes a planned point only when a telemetry packet proves the rover solved it. Pruned points move
   to `doneWaypoints` and stay on the map as dim ticks, so the plan history stays readable.
-- `RETURN` command: reverses `doneWaypoints` into a fresh route with new ids (old ids are solved and would be
-  skipped), then appends the base station. The rover retraces its own confirmed trail home.
+- `RETURN` command: retraces the confirmed history trail (`reportedTrail`, newest first) as a fresh route
+  with new ids (old ids are solved and would be skipped), then appends the base station — the actual
+  driven path, no straight-line shortcuts between plan points. The trail stays dense because every
+  telemetry packet carries the buffered odometry accumulated since the previous report.
 
 ## validation
 

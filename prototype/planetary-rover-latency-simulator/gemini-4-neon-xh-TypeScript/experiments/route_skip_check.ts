@@ -79,6 +79,33 @@ const ids = ret.plannedWaypoints.map((w) => w.id);
 console.log(`return_planned=${ids.length} return_old_done=${oldDone} fresh=${ids.every((id) => !oldDone.includes(id))}`);
 console.log(`return_last_is_base=${Math.round(ret.plannedWaypoints[ret.plannedWaypoints.length - 1].x)},${Math.round(ret.plannedWaypoints[ret.plannedWaypoints.length - 1].y)} base=${Math.round(ret.map.baseStation.x)},${Math.round(ret.map.baseStation.y)}`);
 
+// history retrace: route mirrors the confirmed trail newest-first, dense enough to avoid shortcuts
+const trail = ret.reportedTrail;
+const route = ret.plannedWaypoints;
+let followsHistory = route.length === trail.length + 1;
+for (let i = 0; followsHistory && i < trail.length; i++) {
+	const rp = route[i];
+	const tp = trail[trail.length - 1 - i];
+	if (rp.x !== Math.round(tp.x) || rp.y !== Math.round(tp.y)) followsHistory = false;
+}
+let trailMaxGap = 0;
+for (let i = 1; i < trail.length; i++) {
+	trailMaxGap = Math.max(
+		trailMaxGap,
+		Math.hypot(trail[i].x - trail[i - 1].x, trail[i].y - trail[i - 1].y)
+	);
+}
+const lastIsBase =
+	Math.round(route[route.length - 1].x) === Math.round(ret.map.baseStation.x) &&
+	Math.round(route[route.length - 1].y) === Math.round(ret.map.baseStation.y);
+const freshIds = ids.every((id) => !oldDone.includes(id));
+console.log(
+	`return_follows_history=${followsHistory} trail_points=${trail.length} ` +
+		`trail_max_gap=${trailMaxGap.toFixed(2)} return_fresh=${freshIds} return_base=${lastIsBase}`
+);
+const returnPass = followsHistory && trailMaxGap <= 4 && freshIds && lastIsBase && trail.length > 5;
+console.log(`return_pass=${returnPass}`);
+
 // A planned point the rover already solved (downlink not back yet) dragged elsewhere must be honoured
 const drag = new MissionSimulation(4207);
 drag.targetMaxSpeed = 1.0;
@@ -99,6 +126,8 @@ drag.moveWaypoint(targetId, dx0 + 8, dy0 + 44, true);
 for (let t = 0; t < 1800; t += 0.1) drag.tick(0.1);
 const honoured = drag.trueRover.solvedWaypoints.some((s) => s.id === targetId && s.y > dy0 + 38);
 console.log(`gap_caught=${caught} dragged_goal_honoured=${honoured} y=${drag.trueRover.y.toFixed(1)}`);
+
+if (!returnPass) process.exit(1);
 
 // Marker layout: 3 views stay separate, co-located ones collapse to dots with a stated suffix
 import { planRoverMarkers, RoverMarkerInput } from '../src/sim/roverMarkers';
