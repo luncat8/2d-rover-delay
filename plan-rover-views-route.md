@@ -33,7 +33,8 @@ to re-solve them.
   the replacement and the rover keeps rolling instead of stopping and restarting.
 - Earth prunes a planned point only when a telemetry packet proves the rover solved it. Pruned points move
   to `doneWaypoints` and stay on the map as dim ticks, so the plan history stays readable.
-- `RETURN` command: retraces the confirmed history trail (`reportedTrail`) as a transmitted payload —
+- `RETURN` command (superseded in scope by `plan-graph-mode-return.md` §0.10, which splits RETURN
+  per click mode): retraces the confirmed history trail (`reportedTrail`) as a transmitted payload —
   joined at the copy nearest the predicted position and never past the farthest point from the base,
   so a partially completed return continues home instead of unwinding, and a repeat press mid-retrace
   resumes from where the rover is. Fresh route ids (old ids are solved and would be skipped), base
