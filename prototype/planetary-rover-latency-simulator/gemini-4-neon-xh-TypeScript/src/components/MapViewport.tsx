@@ -22,7 +22,7 @@ import {
   planRoverMarkers,
   RoverMarkerInput,
 } from '../sim/roverMarkers';
-import { drawUplinkWaves } from '../sim/radioWaves';
+import { drawLinkWaves } from '../sim/radioWaves';
 import { RF_BLACKOUT_THRESHOLD_DBM, RF_WEAK_THRESHOLD_DBM } from '../sim/terrain';
 import {
   MAP_SIZE,
@@ -399,7 +399,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             }
           }
 
-          drawUplinkWaves(ctx, sim, scale, bsX, bsY, pred.x, pred.y);
+          drawLinkWaves(ctx, sim, scale, bsX, bsY, pred.x, pred.y);
 
           // 6. Confirmed Historical Breadcrumb Trail (reported by rover)
           if (sim.reportedTrail.length > 1) {

@@ -20,7 +20,7 @@ import {
 } from './types';
 
 const FIXED_PHYSICS_DT = 0.1; // 10 Hz physics steps (identical at 1x or 100x speed)
-const TELEMETRY_EMIT_INTERVAL = 0.35; // emit rover telemetry snapshot every 0.35s sim time
+const TELEMETRY_EMIT_INTERVAL = 0.25; // 1/4 s heartbeat report — the beacon that shows the link is alive (draft)
 const PREDICTOR_DT = 0.25; // fast, high-precision forward prediction step
 
 export class MissionSimulation {
