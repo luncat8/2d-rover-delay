@@ -14,6 +14,11 @@
 
 ## repo housekeeping
 
+- The sandbox may drop `node_modules/` between turns. `npx tsc` then silently installs the wrong
+  `tsc@2.0.4` package and prints a red banner instead of type-checking; also `cmd | head; echo $?`
+  reports head's exit, not the compiler's. Re-run `npm ci`, invoke `./node_modules/.bin/tsc --noEmit`
+  directly, and gate commits on its real exit code.
+
 - `.gitignore` has no trailing newline; `printf ... >> .gitignore` glues the new entry onto the last line
   and silently drops it from the ignore list. Rewrite the whole file instead.
 - The prototype `vite.config.ts` needs `server.allowedHosts: true` or the Arena preview host is rejected
