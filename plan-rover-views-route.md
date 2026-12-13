@@ -33,14 +33,19 @@ to re-solve them.
   the replacement and the rover keeps rolling instead of stopping and restarting.
 - Earth prunes a planned point only when a telemetry packet proves the rover solved it. Pruned points move
   to `doneWaypoints` and stay on the map as dim ticks, so the plan history stays readable.
-- `RETURN` command: retraces the confirmed history trail (`reportedTrail`, newest first) as a fresh route
-  with new ids (old ids are solved and would be skipped), then appends the base station — the actual
-  driven path, no straight-line shortcuts between plan points. The trail stays dense because every
-  telemetry packet carries the buffered odometry accumulated since the previous report.
+- `RETURN` command: retraces the confirmed history trail (`reportedTrail`) as a transmitted payload —
+  joined at the copy nearest the predicted position and never past the farthest point from the base,
+  so a partially completed return continues home instead of unwinding, and a repeat press mid-retrace
+  resumes from where the rover is. Fresh route ids (old ids are solved and would be skipped), base
+  station appended last — the actual driven path, no straight-line shortcuts between plan points.
+  The payload never enters the operator's editable plan: no waypoint circles, no route line. The trail
+  stays dense because every telemetry packet carries the buffered odometry accumulated since the
+  previous report.
 
 ## validation
 
 - `npx tsc --noEmit`, `npm run build`.
 - manual: plot 3 points, let the rover solve the first, move the last one mid-flight — rover must keep heading
   to the current target, never reverse. `REAL` marker must sit under the prediction while it is accurate and
-  separate visibly when terrain slows the rover. `RETURN` must send the trail reversed plus base.
+  separate visibly when terrain slows the rover. `RETURN` must retrace history from the join point to
+  the start plus base, leave the operator plan untouched, and continue home when pressed again mid-retrace.

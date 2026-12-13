@@ -67,25 +67,36 @@ const base = probe.lastReported;
 stepRoverPhysics(base, probe.map, 0.1, true);
 console.log(`shared_ids_untouched=${base.solvedWaypoints.length === before}`);
 
-// return command builds a reversed trail with fresh ids
+// return command retraces confirmed history as a payload; the operator's plan stays untouched
 const ret = new MissionSimulation(4207);
 ret.targetMaxSpeed = 1.0;
 ret.appendWaypoint(ret.trueRover.x + 10, ret.trueRover.y);
 ret.appendWaypoint(ret.trueRover.x + 20, ret.trueRover.y);
 for (let t = 0; t < 900; t += 0.1) ret.tick(0.1);
 const oldDone = ret.doneWaypoints.map((w) => w.id);
+const planBefore = ret.plannedWaypoints.map((w) => w.id);
 ret.commandRoverHome();
-const ids = ret.plannedWaypoints.map((w) => w.id);
-console.log(`return_planned=${ids.length} return_old_done=${oldDone} fresh=${ids.every((id) => !oldDone.includes(id))}`);
-console.log(`return_last_is_base=${Math.round(ret.plannedWaypoints[ret.plannedWaypoints.length - 1].x)},${Math.round(ret.plannedWaypoints[ret.plannedWaypoints.length - 1].y)} base=${Math.round(ret.map.baseStation.x)},${Math.round(ret.map.baseStation.y)}`);
+const retRoute = ret.commandHistory[0].waypoints;
+const ids = retRoute.map((w) => w.id);
+const keepsPlan =
+	JSON.stringify(ret.plannedWaypoints.map((w) => w.id)) === JSON.stringify(planBefore);
+console.log(`return_route_pts=${ids.length} return_old_done=${oldDone} fresh=${ids.every((id) => !oldDone.includes(id))} return_keeps_plan=${keepsPlan}`);
+console.log(`return_last_is_base=${Math.round(retRoute[retRoute.length - 1].x)},${Math.round(retRoute[retRoute.length - 1].y)} base=${Math.round(ret.map.baseStation.x)},${Math.round(ret.map.baseStation.y)}`);
 
-// history retrace: route mirrors the confirmed trail newest-first, dense enough to avoid shortcuts
+// history retrace: payload mirrors the confirmed trail from the join point down to the start
 const trail = ret.reportedTrail;
-const route = ret.plannedWaypoints;
-let followsHistory = route.length === trail.length + 1;
-for (let i = 0; followsHistory && i < trail.length; i++) {
+const route = retRoute;
+let joinIdx = -1;
+for (let i = trail.length - 1; i >= 0; i--) {
+	if (route[0].x === Math.round(trail[i].x) && route[0].y === Math.round(trail[i].y)) {
+		joinIdx = i;
+		break;
+	}
+}
+let followsHistory = joinIdx >= 0 && route.length === joinIdx + 2;
+for (let i = 0; followsHistory && i <= joinIdx; i++) {
 	const rp = route[i];
-	const tp = trail[trail.length - 1 - i];
+	const tp = trail[joinIdx - i];
 	if (rp.x !== Math.round(tp.x) || rp.y !== Math.round(tp.y)) followsHistory = false;
 }
 let trailMaxGap = 0;
@@ -100,10 +111,39 @@ const lastIsBase =
 	Math.round(route[route.length - 1].y) === Math.round(ret.map.baseStation.y);
 const freshIds = ids.every((id) => !oldDone.includes(id));
 console.log(
-	`return_follows_history=${followsHistory} trail_points=${trail.length} ` +
+	`return_follows_history=${followsHistory} join_idx=${joinIdx} trail_points=${trail.length} ` +
 		`trail_max_gap=${trailMaxGap.toFixed(2)} return_fresh=${freshIds} return_base=${lastIsBase}`
 );
-const returnPass = followsHistory && trailMaxGap <= 4 && freshIds && lastIsBase && trail.length > 5;
+
+// a second RETURN mid-retrace must continue home: its leading points must not march away from the base
+for (let k = 0; k < 40; k++) ret.tick(0.1);
+ret.commandRoverHome();
+const route2 = ret.commandHistory[0].waypoints;
+const homePt = ret.map.baseStation;
+const dHome = (p: { x: number; y: number }): number =>
+	Math.hypot(p.x - homePt.x, p.y - homePt.y);
+const d0 = dHome(route2[0]);
+let awayJump = false;
+for (let i = 1; i <= Math.min(8, route2.length - 1); i++) {
+	if (dHome(route2[i]) - d0 > 6) {
+		awayJump = true;
+		break;
+	}
+}
+const continuesHome = !awayJump;
+console.log(
+	`repress_continues_home=${continuesHome} repress_pts=${route2.length} ` +
+		`repress_first_home_dist=${d0.toFixed(1)}`
+);
+
+const returnPass =
+	followsHistory &&
+	trailMaxGap <= 4 &&
+	freshIds &&
+	lastIsBase &&
+	keepsPlan &&
+	continuesHome &&
+	trail.length > 5;
 console.log(`return_pass=${returnPass}`);
 
 // A planned point the rover already solved (downlink not back yet) dragged elsewhere must be honoured

@@ -496,26 +496,52 @@ export class MissionSimulation {
   // --- Operator Interactive Commands (Automatic Send!) ---
 
   /**
-   * Recall to the base station by retracing the confirmed history trail, newest point first —
-   * the actual driven path, no straight-line shortcuts. Fresh ids throughout: old ids are solved
-   * and would be skipped.
+   * Recall to the base station along the confirmed history trail. The route joins the trail at the
+   * copy nearest Earth's position estimate, never past the farthest point from the base, so a
+   * partially completed return continues home instead of unwinding. Fresh ids throughout; the
+   * payload is transmitted as-is and never becomes the operator's editable plan.
    */
   commandRoverHome(): void {
     const home = this.map.baseStation;
     const trail = this.reportedTrail;
+    const est = this.prediction.stateAtNow;
+
     const route: Waypoint[] = [];
-    for (let i = trail.length - 1; i >= 0; i--) {
-      route.push({
-        id: this.nextWaypointId++,
-        x: Math.round(trail[i].x),
-        y: Math.round(trail[i].y),
-      });
+    if (Math.hypot(est.x - home.x, est.y - home.y) >= 8) {
+      let turn = 0;
+      let farD = -1;
+      for (let i = 0; i < trail.length; i++) {
+        const d = Math.hypot(trail[i].x - home.x, trail[i].y - home.y);
+        if (d > farD) {
+          farD = d;
+          turn = i;
+        }
+      }
+      let minD = Infinity;
+      for (let i = 0; i <= turn; i++) {
+        const d = Math.hypot(trail[i].x - est.x, trail[i].y - est.y);
+        if (d < minD) minD = d;
+      }
+      let join = 0;
+      for (let i = turn; i >= 0; i--) {
+        if (Math.hypot(trail[i].x - est.x, trail[i].y - est.y) <= minD + 4) {
+          join = i;
+          break;
+        }
+      }
+      for (let i = join; i >= 0; i--) {
+        route.push({
+          id: this.nextWaypointId++,
+          x: Math.round(trail[i].x),
+          y: Math.round(trail[i].y),
+        });
+      }
     }
     route.push({ id: this.nextWaypointId++, x: Math.round(home.x), y: Math.round(home.y) });
 
-    this.plannedWaypoints = route;
     this.transmitRouteCommand(
-      `RETURN via ${route.length - 1} history pt(s) -> BASE (${Math.round(home.x)}, ${Math.round(home.y)})`
+      `RETURN via ${route.length - 1} history pt(s) -> BASE (${Math.round(home.x)}, ${Math.round(home.y)})`,
+      route
     );
   }
 
