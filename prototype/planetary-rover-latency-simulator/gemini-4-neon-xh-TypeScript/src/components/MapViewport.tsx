@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
   Compass,
-  Eye,
   Grid3X3,
+  Home,
   Layers,
   MapPin,
   Navigation,
@@ -17,13 +17,49 @@ import {
   bakeStaticMapLayers,
   updateMeasuredRfLayer,
 } from '../sim/mapRenderer';
+import {
+  drawRoverMarkers,
+  planRoverMarkers,
+  RoverMarkerInput,
+} from '../sim/roverMarkers';
 import { RF_BLACKOUT_THRESHOLD_DBM, RF_WEAK_THRESHOLD_DBM } from '../sim/terrain';
 import {
   MAP_SIZE,
   MapLayer,
   MapOverlays,
+  RoverViewToggles,
   TerrainProbe,
 } from '../sim/types';
+
+const ROVER_VIEW_TABS: Array<{
+  id: keyof RoverViewToggles;
+  label: string;
+  title: string;
+  dotClass: string;
+  activeClass: string;
+}> = [
+  {
+    id: 'reported',
+    label: 'RPT',
+    title: 'Last reported position (delayed by one-way light time)',
+    dotClass: 'bg-sky-400',
+    activeClass: 'bg-sky-500/20 text-sky-200',
+  },
+  {
+    id: 'predicted',
+    label: 'PRD',
+    title: 'Predicted position when a signal sent now arrives',
+    dotClass: 'bg-amber-400',
+    activeClass: 'bg-amber-500/20 text-amber-200',
+  },
+  {
+    id: 'truth',
+    label: 'REAL',
+    title: 'True rover position on the planet (debug view)',
+    dotClass: 'bg-emerald-400',
+    activeClass: 'bg-emerald-500/20 text-emerald-200',
+  },
+];
 
 interface MapViewportProps {
   simRef: React.MutableRefObject<MissionSimulation>;
@@ -31,6 +67,9 @@ interface MapViewportProps {
   onChangeLayer: (layer: MapLayer) => void;
   overlays: MapOverlays;
   onToggleOverlay: (key: keyof MapOverlays) => void;
+  view: RoverViewToggles;
+  onToggleView: (key: keyof RoverViewToggles) => void;
+  onReturnToBase: () => void;
   clickMode: 'append' | 'direct';
   onChangeClickMode: (mode: 'append' | 'direct') => void;
   targetMaxSpeed: number;
@@ -40,51 +79,15 @@ interface MapViewportProps {
   terrainSeed: number;
 }
 
-/** Draw an exact 9px pointing triangle rover icon at screen coordinates (sx, sy) */
-function drawRoverTriangle9px(
-  ctx: CanvasRenderingContext2D,
-  sx: number,
-  sy: number,
-  heading: number,
-  opts: {
-    fill: string;
-    stroke: string;
-    dashed?: boolean;
-    alpha?: number;
-  }
-) {
-  ctx.save();
-  ctx.translate(sx, sy);
-  ctx.rotate(heading);
-  ctx.globalAlpha = opts.alpha ?? 1;
-
-  // Exact 9px length from tip (+4.5) to base (-4.5), sleek 7.6px rear span
-  ctx.beginPath();
-  ctx.moveTo(4.5, 0);
-  ctx.lineTo(-4.5, -3.8);
-  ctx.lineTo(-2.7, 0);
-  ctx.lineTo(-4.5, 3.8);
-  ctx.closePath();
-
-  if (opts.fill !== 'none') {
-    ctx.fillStyle = opts.fill;
-    ctx.fill();
-  }
-  ctx.lineWidth = 1.25;
-  if (opts.dashed) {
-    ctx.setLineDash([2, 1.5]);
-  }
-  ctx.strokeStyle = opts.stroke;
-  ctx.stroke();
-  ctx.restore();
-}
-
 export const MapViewport: React.FC<MapViewportProps> = ({
   simRef,
   layer,
   onChangeLayer,
   overlays,
   onToggleOverlay,
+  view,
+  onToggleView,
+  onReturnToBase,
   clickMode,
   onChangeClickMode,
   targetMaxSpeed,
@@ -109,6 +112,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   layerRef.current = layer;
   const overlaysRef = useRef(overlays);
   overlaysRef.current = overlays;
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const hoveredWpRef = useRef(hoveredWpId);
   hoveredWpRef.current = hoveredWpId;
   const draggingWpRef = useRef(draggingWpId);
@@ -290,6 +295,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           const scale = cssSide / MAP_SIZE;
           const curLayer = layerRef.current;
           const ov = overlaysRef.current;
+          const view3 = viewRef.current;
 
           // 1. Base 512x512 map bitmap scaled smoothly preserving 1:1 aspect
           ctx.imageSmoothingEnabled = true;
@@ -499,6 +505,27 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             }
           }
 
+          // 8b. Solved points stay visible as dim ticks: the plan keeps its history, and RETURN retraces it
+          const done = sim.doneWaypoints;
+          if (done.length > 0) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(52, 211, 153, 0.38)';
+            ctx.lineWidth = 1.2;
+            for (const wp of done) {
+              const dx = wp.x * scale;
+              const dy = wp.y * scale;
+              ctx.beginPath();
+              ctx.arc(dx, dy, 3.4, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.beginPath();
+              ctx.moveTo(dx - 1.7, dy);
+              ctx.lineTo(dx - 0.4, dy + 1.4);
+              ctx.lineTo(dx + 2, dy - 1.6);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
           // 9. Operator's Planned / Transmitted Route Waypoints (Draggable!)
           const wps = sim.plannedWaypoints;
           if (wps.length > 0) {
@@ -581,86 +608,49 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           ctx.fillText('BASE', 9, 3);
           ctx.restore();
 
-          // 11. Optional True Planet Rover Ghost (Debug / Verify Predictor Accuracy)
-          if (ov.showTruth) {
-            const tr = sim.trueRover;
-            drawRoverTriangle9px(ctx, tr.x * scale, tr.y * scale, tr.heading, {
-              fill: 'rgba(16, 185, 129, 0.35)',
-              stroke: '#34d399',
-              alpha: 0.9,
+          // 11. The three rover views. Nothing here is optional-cosmetic: reported is what Earth knows,
+          // predicted is where a signal sent now would find the rover, truth is the simulation itself.
+          const markerInputs: RoverMarkerInput[] = [];
+          if (view3.reported) {
+            markerInputs.push({
+              kind: 'reported',
+              x: rpt.x,
+              y: rpt.y,
+              heading: rpt.heading,
+              label: `RPT -${Math.max(0, sim.simTime - rpt.simTime).toFixed(0)}s`,
+              alert: rpt.overSpeed > 0.04,
             });
           }
-
-          // 12. PREDICTED ROVER AT SIGNAL ARRIVAL (T + OWLT) — 9px Triangle Icon (Amber)
-          const predX = pred.x * scale;
-          const predY = pred.y * scale;
-          // Subtle targeting reticle around predicted position
-          ctx.save();
-          ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
-          ctx.lineWidth = 1;
-          ctx.setLineDash([2, 2]);
-          ctx.beginPath();
-          ctx.arc(predX, predY, 8.5, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
-
-          drawRoverTriangle9px(ctx, predX, predY, pred.heading, {
-            fill: 'rgba(245, 158, 11, 0.35)',
-            stroke: '#fbbf24',
-            dashed: false,
-          });
-
-          // 13. LAST REPORTED ROVER POSITION (T - OWLT) — Exact 9px Triangle Icon (Signal Cyan)
-          const rptX = rpt.x * scale;
-          const rptY = rpt.y * scale;
-          // Subtle glow behind 9px icon for instant legibility
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(rptX, rptY, 7.5, 0, Math.PI * 2);
-          ctx.fillStyle = rpt.overSpeed > 0.04 ? 'rgba(244, 63, 94, 0.25)' : 'rgba(56, 189, 248, 0.22)';
-          ctx.fill();
-          ctx.restore();
-
-          drawRoverTriangle9px(ctx, rptX, rptY, rpt.heading, {
-            fill: rpt.overSpeed > 0.04 ? '#f43f5e' : '#38bdf8',
-            stroke: '#070a10',
-          });
-
-          // Crisp offset micro-tags showing temporal lag directly on map
-          ctx.save();
+          if (view3.predicted) {
+            markerInputs.push({
+              kind: 'predicted',
+              x: pred.x,
+              y: pred.y,
+              heading: pred.heading,
+              label: `PRED +${sim.currentOwlt.toFixed(0)}s`,
+            });
+          }
+          if (view3.truth) {
+            markerInputs.push({
+              kind: 'truth',
+              x: sim.trueRover.x,
+              y: sim.trueRover.y,
+              heading: sim.trueRover.heading,
+              label: 'REAL',
+            });
+          }
           ctx.font = '600 9px "JetBrains Mono", monospace';
-          const ageSec = Math.max(0, sim.simTime - rpt.simTime);
-          const owltSec = sim.currentOwlt;
-
-          const drawPill = (tx: number, ty: number, text: string, bg: string, fg: string) => {
-            const w = ctx.measureText(text).width + 8;
-            const px = Math.max(4, Math.min(cssSide - w - 4, tx));
-            const py = Math.max(12, Math.min(cssSide - 4, ty));
-            ctx.fillStyle = bg;
-            ctx.fillRect(px, py - 9, w, 12);
-            ctx.fillStyle = fg;
-            ctx.fillText(text, px + 4, py);
-          };
-
-          drawPill(
-            rptX + 9,
-            rptY - 5,
-            `RPT -${ageSec.toFixed(0)}s`,
-            'rgba(7, 15, 28, 0.84)',
-            '#38bdf8'
-          );
-
-          // Offset predicted tag cleanly so it doesn't collide when rover is parked
-          const sep = Math.hypot(predX - rptX, predY - rptY);
-          const predTagY = sep < 24 ? predY + 18 : predY - 5;
-          drawPill(
-            predX + 9,
-            predTagY,
-            `PRED +${owltSec.toFixed(0)}s`,
-            'rgba(24, 15, 4, 0.84)',
-            '#fbbf24'
-          );
-          ctx.restore();
+          if (view3.predicted) {
+            ctx.save();
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([2, 2]);
+            ctx.beginPath();
+            ctx.arc(pred.x * scale, pred.y * scale, 8.5, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+          drawRoverMarkers(ctx, planRoverMarkers(markerInputs, scale, cssSide), scale);
 
           // 13b. On-map top-right live Uplink / Route Status Pill
           ctx.save();
@@ -859,19 +849,37 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             >
               <Grid3X3 className="h-3 w-3" />
             </button>
-            <button
-              onClick={() => onToggleOverlay('showTruth')}
-              title="Reveal true planet rover position (verify predictor vs ground truth)"
-              className={`flex items-center gap-1 rounded px-1.5 py-1 font-mono text-[10px] transition-colors ${
-                overlays.showTruth
-                  ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-500/40'
-                  : 'text-slate-500 hover:text-slate-300'
-              }`}
-            >
-              <Eye className="h-3 w-3" />
-              <span className="hidden xl:inline">TRUTH</span>
-            </button>
           </div>
+
+          {/* Rover views: Earth's knowledge, its forecast, and the debug ground truth */}
+          <div
+            className="flex items-center gap-0.5 rounded border border-slate-800 bg-[#070B12] p-0.5"
+            title="Reported = last downlink, Predicted = where a signal sent now would find the rover, Real = simulation truth (debug)"
+          >
+            {ROVER_VIEW_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => onToggleView(tab.id)}
+                title={tab.title}
+                className={`flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
+                  view[tab.id] ? tab.activeClass : 'text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${tab.dotClass}`} />
+                <span>{tab.label}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Recall: retraces confirmed solved points back to the base station */}
+          <button
+            onClick={onReturnToBase}
+            title="Send RETURN: retrace confirmed solved points, then drive to BASE"
+            className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/12 px-2 py-1 font-mono text-[10px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/22"
+          >
+            <Home className="h-3 w-3" />
+            <span>RETURN</span>
+          </button>
         </div>
       </div>
 
@@ -937,7 +945,11 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             </span>
             <span className="flex items-center gap-1">
               <span className="inline-block h-2 w-2 rounded-full bg-amber-400" />
-              Predicted @ RX
+              Pred @ RX
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="inline-block h-2 w-2 rounded-full bg-emerald-400" />
+              Real
             </span>
             <span className="hidden text-slate-500 sm:inline">
               • Click map to plot • Drag WP to reroute • Right-click WP to delete

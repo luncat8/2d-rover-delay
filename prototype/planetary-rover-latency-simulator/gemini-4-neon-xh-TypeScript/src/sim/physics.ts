@@ -40,6 +40,36 @@ export function cloneRoverState(s: RoverState): RoverState {
   };
 }
 
+/** Points are append-only; keep a long history because RETURN retraces it */
+const MAX_SOLVED_POINTS = 512;
+/** A commanded point this close to the solved one is the same goal, not a new destination */
+const SOLVED_MATCH_PX = 2.5;
+
+function markSolved(state: RoverState, wp: Waypoint): void {
+  state.solvedWaypoints = [...state.solvedWaypoints, { id: wp.id, x: wp.x, y: wp.y }];
+  if (state.solvedWaypoints.length > MAX_SOLVED_POINTS) {
+    state.solvedWaypoints = state.solvedWaypoints.slice(-MAX_SOLVED_POINTS);
+  }
+}
+
+function wasSolved(state: RoverState, wp: Waypoint): boolean {
+  for (const s of state.solvedWaypoints) {
+    if (s.id === wp.id && Math.hypot(s.x - wp.x, s.y - wp.y) <= SOLVED_MATCH_PX) return true;
+  }
+  return false;
+}
+
+/**
+ * Drops waypoints this rover already solved. Earth's plan keeps points until the downlink confirms them,
+ * so without this every command re-sends the last few solved points and the rover reverses into them.
+ * Matching is by id plus position: dragging a solved point elsewhere makes it a new destination.
+ * The active segment (route[0]) is unsolved by definition, so it survives and the rover keeps rolling.
+ */
+export function dropSolvedWaypoints(state: RoverState, route: Waypoint[]): Waypoint[] {
+  if (state.solvedWaypoints.length === 0) return cloneWaypoints(route);
+  return route.filter((wp) => !wasSolved(state, wp)).map((wp) => ({ id: wp.id, x: wp.x, y: wp.y }));
+}
+
 export function createInitialRoverState(map: PlanetaryMap, initialTime: number): RoverState {
   const { x, y } = map.spawnPos;
   const elev = map.getElevation(x, y);
@@ -90,6 +120,7 @@ export function createInitialRoverState(map: PlanetaryMap, initialTime: number):
     driveState: 'STOPPED',
     targetMaxSpeed: FLAT_MAX_ENGINE_SPEED,
     route: [],
+    solvedWaypoints: [],
     lastCmdId: 0,
     measuredSignalDbm: trueDbm,
     predictedSignalDbm: predDbm,
@@ -143,18 +174,21 @@ export function stepRoverPhysics(
   let hx = Math.cos(next.heading);
   let hy = Math.sin(next.heading);
 
-  // Advance route waypoints when reached
+  // Advance route waypoints when reached. A reached waypoint is solved for good: the route copy is
+  // replaced by a slice so clones made before this step keep their own list.
   while (next.route.length > 0) {
     const wp = next.route[0];
     const dist = Math.hypot(wp.x - next.x, wp.y - next.y);
     const isFinal = next.route.length === 1;
     if (isFinal) {
       if (dist <= FINAL_STOP_PX && next.speed < 0.08) {
-        next.route.shift();
+        markSolved(next, wp);
+        next.route = next.route.slice(1);
       }
       break;
     } else if (dist <= WAYPOINT_ARRIVAL_PX) {
-      next.route.shift();
+      markSolved(next, wp);
+      next.route = next.route.slice(1);
     } else {
       break;
     }

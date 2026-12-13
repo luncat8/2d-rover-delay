@@ -11,6 +11,8 @@ const __dirname = path.dirname(__filename);
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss(), viteSingleFile()],
+  // sandbox preview serves the app from a generated host; allow it and any other preview origin
+  server: { allowedHosts: true },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src"),

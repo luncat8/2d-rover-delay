@@ -1,0 +1,44 @@
+# plan: three rover views on the map + route progress that survives a command update
+
+Scope: `prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript` only.
+Source of truth for intent: `draft/draft.md` ("draw rover: last reported, predicted, debug real" and
+"rover continue movement with updated task (do not restart task) ... discard old commands, know what
+points were already solved and what current segment").
+
+## 0.1 rover views (map marker pass)
+
+Three markers exist in the sim already: `lastReported` (Earth knowledge, T-OWLT), `prediction.stateAtArrival`
+(Earth forecast at T+OWLT), `trueRover` (debug truth). They must read as three different things, not three
+triangles on top of each other.
+
+- shape: all three are the 9px triangle (draft). Reported = solid fill, predicted = translucent fill + dashed
+  outline, real = thin outline only.
+- colour: reported cyan (rose while over safe speed), predicted amber, real green (debug).
+- label: one pill each, `RPT -Ns`, `PRED +Ns`, `REAL`. Pills are placed in priority order and pushed to a
+  free corner when their default spot is taken by an earlier pill.
+- collapse rule: a marker whose centre sits within 9 css px of a higher-priority kept marker is not drawn as
+  a triangle. It becomes a 2px colour dot (dark ring) and contributes no label; the kept pill gains `=PRED`
+  / `=REAL` so the collapse is quantified instead of silent. Priority: reported > predicted > real.
+- toggles: `RPT`, `PRD`, `REAL` in the map ribbon. Drawing happens in one module so the rule lives in one place.
+
+## 0.2 route progress (do not restart a solved point)
+
+Defect today: a command arrival does `route = command.waypoints`. The operator plan still holds points the
+rover already drove through (Earth learns about them only after the downlink), so the rover drives backwards
+to re-solve them.
+
+- rover records solved waypoint ids (`RoverState.solvedWaypointIds`, append-only, capped). Shared by
+  reference between physics steps because it is copy-on-write — clones never push in place.
+- command arrival filters out solved ids. The active segment (`route[0]`) is not solved yet, so it survives
+  the replacement and the rover keeps rolling instead of stopping and restarting.
+- Earth prunes a planned point only when a telemetry packet proves the rover solved it. Pruned points move
+  to `doneWaypoints` and stay on the map as dim ticks, so the plan history stays readable.
+- `RETURN` command: reverses `doneWaypoints` into a fresh route with new ids (old ids are solved and would be
+  skipped), then appends the base station. The rover retraces its own confirmed trail home.
+
+## validation
+
+- `npx tsc --noEmit`, `npm run build`.
+- manual: plot 3 points, let the rover solve the first, move the last one mid-flight — rover must keep heading
+  to the current target, never reverse. `REAL` marker must sit under the prediction while it is accurate and
+  separate visibly when terrain slows the rover. `RETURN` must send the trail reversed plus base.

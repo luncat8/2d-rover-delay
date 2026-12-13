@@ -76,6 +76,12 @@ export interface RoverState {
   targetMaxSpeed: number;
   /** Active waypoints currently loaded on rover */
   route: Waypoint[];
+  /**
+   * Points the rover already drove through, with where it actually solved them. Append-only and
+   * copy-on-write, so a clone may share the array with its source. A command that still lists one must
+   * skip it, never re-drive it — unless the operator dragged that point somewhere new, which is a new goal.
+   */
+  solvedWaypoints: Waypoint[];
   /** ID of most recently executed command */
   lastCmdId: number;
   /** Measured radio signal strength at rover (dBm) */
@@ -104,6 +110,8 @@ export interface CommandPacket {
   targetMaxSpeed: number;
   /** Status for UI tracking */
   status: 'IN_FLIGHT' | 'RECEIVED' | 'SUPERSEDED';
+  /** Earth simTime when rover received this command (null while in flight) */
+  appliedAt: number | null;
   /** Human summary */
   label: string;
 }
@@ -155,8 +163,14 @@ export interface MapOverlays {
   obstaclesTint: boolean;
   rfRings: boolean;
   losRay: boolean;
-  showTruth: boolean;
   grid: boolean;
+}
+
+/** Which rover markers the map draws: Earth's knowledge, its forecast, and the debug ground truth */
+export interface RoverViewToggles {
+  reported: boolean;
+  predicted: boolean;
+  truth: boolean;
 }
 
 export interface TerrainProbe {

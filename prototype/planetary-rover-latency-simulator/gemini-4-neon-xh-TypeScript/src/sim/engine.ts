@@ -2,8 +2,10 @@ import {
   cloneRoverState,
   cloneWaypoints,
   createInitialRoverState,
+  dropSolvedWaypoints,
   FLAT_MAX_ENGINE_SPEED,
   stepRoverPhysics,
+  WAYPOINT_ARRIVAL_PX,
 } from './physics';
 import {
   getOneWayDelay,
@@ -42,6 +44,8 @@ export class MissionSimulation {
 
   /** Earth operator's editable waypoints (automatically transmitted on every change) */
   plannedWaypoints: Waypoint[] = [];
+  /** Planned points the rover is confirmed to have solved; kept as map ticks and as the return path */
+  doneWaypoints: Waypoint[] = [];
   targetMaxSpeed = FLAT_MAX_ENGINE_SPEED;
 
   /** Uplink commands sent from Earth -> Planet */
@@ -119,6 +123,7 @@ export class MissionSimulation {
     this.lastTelemetryEmitTime = this.simTime;
 
     this.plannedWaypoints = [];
+    this.doneWaypoints = [];
     this.targetMaxSpeed = FLAT_MAX_ENGINE_SPEED;
     this.uplinkQueue = [];
     this.commandHistory = [];
@@ -223,27 +228,31 @@ export class MissionSimulation {
         arrived[i].status = 'SUPERSEDED';
       }
 
-      // Rover only receives commands if radio link is not in total blackout (or weak carrier still penetrates for narrowband CMD; let's allow CMD down to -126 dBm while video drops at -118 dBm!)
+      // The rover knows which points it already solved; Earth does not until the next downlink. Skip them
+      // so an update continues the mission instead of reversing into finished waypoints.
       const droppedCount = this.trueRover.route.length;
+      const wanted = newest.waypoints.length;
+      const kept = dropSolvedWaypoints(this.trueRover, newest.waypoints);
+      const skipCount = wanted - kept.length;
+      const suffix = skipCount > 0 ? `, ${skipCount} already-solved pt(s) skipped` : '';
       newest.status = 'RECEIVED';
-      this.trueRover.route = cloneWaypoints(newest.waypoints);
+      newest.appliedAt = this.simTime;
+      this.trueRover.route = kept;
       this.trueRover.targetMaxSpeed = newest.targetMaxSpeed;
       this.trueRover.lastCmdId = newest.id;
 
-      if (newest.waypoints.length === 0) {
-        this.addEvent(
-          'STOP',
-          `Rover RX CMD #${newest.id}: HALT applied (dropped ${droppedCount} old pts).`
-        );
+      if (kept.length === 0) {
+        const why = skipCount > 0 ? `all ${wanted} pt(s) already solved` : `dropped ${droppedCount} old pt(s)`;
+        this.addEvent('STOP', `Rover RX CMD #${newest.id}: HALT (${why}).`);
       } else if (droppedCount > 0) {
         this.addEvent(
           'RX_DISCARD',
-          `Rover RX CMD #${newest.id}: Loaded ${newest.waypoints.length} pt(s), discarded ${droppedCount} old pt(s).`
+          `Rover RX CMD #${newest.id}: Loaded ${kept.length} pt(s), discarded ${droppedCount} old pt(s)${suffix}.`
         );
       } else {
         this.addEvent(
           'RX_APPLIED',
-          `Rover RX CMD #${newest.id}: Navigating ${newest.waypoints.length} waypoint(s).`
+          `Rover RX CMD #${newest.id}: Navigating ${kept.length} waypoint(s)${suffix}.`
         );
       }
     }
@@ -301,20 +310,75 @@ export class MissionSimulation {
         }
       }
 
-      // Prune completed waypoints from operator's map ONLY once rover has confirmed latest command
-      const latestSentId = this.nextCmdId - 1;
-      if (
-        latestSentId > 0 &&
-        this.lastReported.lastCmdId >= latestSentId &&
-        this.plannedWaypoints.length > 0
-      ) {
-        const activeIds = new Set(this.lastReported.route.map((w) => w.id));
-        this.plannedWaypoints = this.plannedWaypoints.filter((w) => activeIds.has(w.id));
-      }
+      this.pruneConfirmedWaypoints();
     }
   }
 
+  /**
+   * A planned point leaves the plan only when a downlink proves it: the rover reports it as solved, the
+   * point sat on the ground before that report was emitted, and the rover has since left it. Emitting time
+   * matters — a waypoint can be solved, re-planned and solved again while two packets are in flight.
+   */
+  private pruneConfirmedWaypoints(): void {
+    if (this.plannedWaypoints.length === 0) return;
+    const reported = this.lastReported;
+    const rxAt = this.appliedAtOfLatestReceived();
+
+    const kept: Waypoint[] = [];
+
+    for (const wp of this.plannedWaypoints) {
+      const confirmed =
+        rxAt !== null &&
+        rxAt <= reported.simTime &&
+        reported.solvedWaypoints.some((s) => s.id === wp.id && s.x === wp.x && s.y === wp.y) &&
+        Math.hypot(wp.x - reported.x, wp.y - reported.y) > WAYPOINT_ARRIVAL_PX * 1.5;
+      if (confirmed) {
+        this.doneWaypoints.push(wp);
+      } else {
+        kept.push(wp);
+      }
+    }
+
+    if (kept.length !== this.plannedWaypoints.length) {
+      this.plannedWaypoints = kept;
+      this.addEvent('RX_APPLIED', `Earth confirms ${this.doneWaypoints.length} solved pt(s) on the plan.`);
+    }
+  }
+
+  /** Earth-side receive time of the newest command the reported state can reflect */
+  private appliedAtOfLatestReceived(): number | null {
+    for (const cmd of this.commandHistory) {
+      if (cmd.status === 'RECEIVED' && cmd.appliedAt !== null && cmd.id <= this.lastReported.lastCmdId) {
+        return cmd.appliedAt;
+      }
+    }
+    return null;
+  }
+
   // --- Operator Interactive Commands (Automatic Send!) ---
+
+  /**
+   * Recall to the base station by retracing confirmed ground. The reversed trail is sent with fresh ids:
+   * the old points are in `solvedWaypoints`, so the rover would skip them and drive straight home.
+   */
+  commandRoverHome(): void {
+    const home = this.map.baseStation;
+    const reversed = cloneWaypoints(this.doneWaypoints).reverse();
+    const route: Waypoint[] = [];
+    for (let i = reversed.length - 1; i >= 0; i--) {
+      route.push({ id: this.nextWaypointId++, x: reversed[i].x, y: reversed[i].y });
+    }
+    route.push({ id: this.nextWaypointId++, x: Math.round(home.x), y: Math.round(home.y) });
+
+    if (route.length === 1) {
+      this.setDirectDestination(route[0].x, route[0].y);
+      return;
+    }
+    this.plannedWaypoints = route;
+    this.transmitRouteCommand(
+      `RETURN via ${route.length - 1} solved pt(s) -> BASE (${Math.round(home.x)}, ${Math.round(home.y)})`
+    );
+  }
 
   /** Set a single direct destination (replaces planned route and auto-sends) */
   setDirectDestination(x: number, y: number): void {
@@ -388,6 +452,7 @@ export class MissionSimulation {
       waypoints: cloneWaypoints(this.plannedWaypoints),
       targetMaxSpeed: this.targetMaxSpeed,
       status: 'IN_FLIGHT',
+      appliedAt: null,
       label,
     };
 
@@ -445,10 +510,11 @@ export class MissionSimulation {
       const dt = Math.min(PREDICTOR_DT, remaining);
       const nextT = simState.simTime + dt;
 
-      // Apply any in-flight command whose arrival time falls within this step
+      // Apply any in-flight command whose arrival time falls within this step, skipping solved points so
+      // the forecast follows the same route the rover will actually drive
       while (cmdCursor < relevantCmds.length && relevantCmds[cmdCursor].arriveAt <= nextT + 1e-4) {
         const cmd = relevantCmds[cmdCursor++];
-        simState.route = cloneWaypoints(cmd.waypoints);
+        simState.route = dropSolvedWaypoints(simState, cmd.waypoints);
         simState.targetMaxSpeed = cmd.targetMaxSpeed;
         simState.lastCmdId = cmd.id;
       }

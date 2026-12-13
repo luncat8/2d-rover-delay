@@ -14,6 +14,7 @@ import {
   MapLayer,
   MapOverlays,
   RoverState,
+  RoverViewToggles,
   TerrainProbe,
 } from './sim/types';
 
@@ -80,8 +81,12 @@ export function App() {
     obstaclesTint: false,
     rfRings: false,
     losRay: true,
-    showTruth: false,
     grid: false,
+  });
+  const [roverView, setRoverView] = useState<RoverViewToggles>({
+    reported: true,
+    predicted: true,
+    truth: false,
   });
 
   const [snap, setSnap] = useState<UiSnapshot>(() => captureSnapshot(typedSimRef.current));
@@ -153,6 +158,16 @@ export function App() {
     setOverlays((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
+  const handleToggleView = useCallback((key: keyof RoverViewToggles) => {
+    setRoverView((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+
+  const handleReturnToBase = useCallback(() => {
+    const sim = typedSimRef.current;
+    sim.commandRoverHome();
+    setSnap(captureSnapshot(sim));
+  }, [typedSimRef]);
+
   const handleChangeTargetMaxSpeed = useCallback(
     (speed: number) => {
       setTargetMaxSpeed(speed);
@@ -217,6 +232,9 @@ export function App() {
             onChangeLayer={setLayer}
             overlays={overlays}
             onToggleOverlay={handleToggleOverlay}
+            view={roverView}
+            onToggleView={handleToggleView}
+            onReturnToBase={handleReturnToBase}
             clickMode={clickMode}
             onChangeClickMode={setClickMode}
             targetMaxSpeed={targetMaxSpeed}
