@@ -853,7 +853,11 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           {/* Recall: retraces confirmed solved points back to the base station */}
           <button
             onClick={onReturnToBase}
-            title="Send RETURN: retrace confirmed solved points, then drive to BASE"
+            title={
+              clickMode === 'direct'
+                ? 'RETURN (direct): abort task, drive straight home'
+                : 'RETURN (route): queue after the route end point, then history path home'
+            }
             className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/12 px-2 py-1 font-mono text-[10px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/22"
           >
             <Home className="h-3 w-3" />

@@ -172,9 +172,9 @@ export function App() {
 
   const handleReturnToBase = useCallback(() => {
     const sim = typedSimRef.current;
-    sim.commandRoverHome();
+    sim.commandRoverHome(clickMode);
     setSnap(captureSnapshot(sim));
-  }, [typedSimRef]);
+  }, [typedSimRef, clickMode]);
 
   const handleChangeTargetMaxSpeed = useCallback(
     (speed: number) => {

@@ -41,7 +41,9 @@ to re-solve them.
   station appended last — the actual driven path, no straight-line shortcuts between plan points.
   The payload never enters the operator's editable plan: no waypoint circles, no route line. The trail
   stays dense because every telemetry packet carries the buffered odometry accumulated since the
-  previous report.
+  previous report. Per click mode: `direct` aborts the task and goes straight home; `route` (append)
+  with a pending plan queues the return and fires it once Earth confirms the plan empty; an empty
+  plan fires immediately.
 
 ## validation
 

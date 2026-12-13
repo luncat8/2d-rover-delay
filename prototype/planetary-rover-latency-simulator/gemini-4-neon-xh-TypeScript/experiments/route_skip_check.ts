@@ -136,6 +136,42 @@ console.log(
 		`repress_first_home_dist=${d0.toFixed(1)}`
 );
 
+// route mode: RETURN queues behind a pending plan and fires once Earth confirms the end point
+const q = new MissionSimulation(4207);
+q.targetMaxSpeed = 1.0;
+q.appendWaypoint(q.trueRover.x + 10, q.trueRover.y);
+q.appendWaypoint(q.trueRover.x + 20, q.trueRover.y);
+const qCmds = q.commandHistory.length;
+q.commandRoverHome('append');
+const queuedSilent = q.commandHistory.length === qCmds && q.plannedWaypoints.length === 2;
+let firedLabel = '';
+for (let t = 0; t < 3000 && !firedLabel; t += 0.1) {
+	q.tick(0.1);
+	const newest = q.commandHistory[0];
+	if (q.commandHistory.length > qCmds && newest.label.startsWith('RETURN via')) {
+		firedLabel = newest.label;
+	}
+}
+const queuedFired = firedLabel !== '';
+console.log(`route_queued_silent=${queuedSilent} route_return_fired=${queuedFired} label="${firedLabel}"`);
+
+// direct mode: RETURN aborts the task and sends a single point straight home
+const dm = new MissionSimulation(4207);
+dm.targetMaxSpeed = 1.0;
+dm.appendWaypoint(dm.trueRover.x + 10, dm.trueRover.y);
+dm.commandRoverHome('direct');
+const dRoute = dm.commandHistory[0].waypoints;
+const directHome = dm.map.baseStation;
+const straightHome =
+	dRoute.length === 1 &&
+	Math.round(dRoute[0].x) === Math.round(directHome.x) &&
+	Math.round(dRoute[0].y) === Math.round(directHome.y);
+const taskAborted =
+	dm.plannedWaypoints.length === 1 &&
+	Math.round(dm.plannedWaypoints[0].x) === Math.round(directHome.x) &&
+	Math.round(dm.plannedWaypoints[0].y) === Math.round(directHome.y);
+console.log(`direct_straight_home=${straightHome} direct_aborts_task=${taskAborted}`);
+
 const returnPass =
 	followsHistory &&
 	trailMaxGap <= 4 &&
@@ -143,6 +179,10 @@ const returnPass =
 	lastIsBase &&
 	keepsPlan &&
 	continuesHome &&
+	queuedSilent &&
+	queuedFired &&
+	straightHome &&
+	taskAborted &&
 	trail.length > 5;
 console.log(`return_pass=${returnPass}`);
 

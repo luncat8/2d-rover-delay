@@ -46,6 +46,8 @@ export class MissionSimulation {
   plannedWaypoints: Waypoint[] = [];
   /** Planned points the rover is confirmed to have solved; kept as map ticks and as the return path */
   doneWaypoints: Waypoint[] = [];
+  /** Route (append) mode RETURN: queued until Earth confirms the plan's end point reached */
+  returnQueued = false;
   targetMaxSpeed = FLAT_MAX_ENGINE_SPEED;
 
   /** Uplink commands sent from Earth -> Planet */
@@ -135,6 +137,7 @@ export class MissionSimulation {
 
     this.plannedWaypoints = [];
     this.doneWaypoints = [];
+    this.returnQueued = false;
     this.targetMaxSpeed = FLAT_MAX_ENGINE_SPEED;
     this.uplinkQueue = [];
     this.commandHistory = [];
@@ -257,6 +260,12 @@ export class MissionSimulation {
 
   private stepOnce(dt: number): void {
     this.simTime += dt;
+
+    // A queued route-mode RETURN fires once the end point is reached (true-side solve)
+    if (this.returnQueued && this.routeEndReached()) {
+      this.returnQueued = false;
+      this.sendReturnViaHistory();
+    }
 
     // Retire completed visual crossings (a beacon outlives its packet when the delay is short)
     while (
@@ -496,12 +505,57 @@ export class MissionSimulation {
   // --- Operator Interactive Commands (Automatic Send!) ---
 
   /**
-   * Recall to the base station along the confirmed history trail. The route joins the trail at the
-   * copy nearest Earth's position estimate, never past the farthest point from the base, so a
-   * partially completed return continues home instead of unwinding. Fresh ids throughout; the
-   * payload is transmitted as-is and never becomes the operator's editable plan.
+   * Return to base per click mode. Direct aborts the task and drives straight home; route (append)
+   * queues the return behind the plan's end point and fires it once Earth confirms the plan empty;
+   * an empty plan fires immediately via the history join below.
    */
-  commandRoverHome(): void {
+  commandRoverHome(mode: 'append' | 'direct' = 'append'): void {
+    const home = this.map.baseStation;
+    if (mode === 'direct') {
+      this.returnQueued = false;
+      this.plannedWaypoints = [
+        { id: this.nextWaypointId++, x: Math.round(home.x), y: Math.round(home.y) },
+      ];
+      this.transmitRouteCommand(
+        `RETURN straight home -> BASE (${Math.round(home.x)}, ${Math.round(home.y)})`
+      );
+      return;
+    }
+    if (this.plannedWaypoints.length > 0 && !this.routeEndReached()) {
+      if (!this.returnQueued) {
+        this.returnQueued = true;
+        this.addEvent(
+          'TX_SENT',
+          'RETURN queued: fires after the route end point, then fastest path home through points.'
+        );
+      }
+      return;
+    }
+    this.sendReturnViaHistory();
+  }
+
+  /** The plan's end point is reached: nothing pending, or every planned point truly solved */
+  private routeEndReached(): boolean {
+    const solved = this.trueRover.solvedWaypoints;
+    for (const wp of this.plannedWaypoints) {
+      let hit = false;
+      for (const s of solved) {
+        if (s.id === wp.id) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Immediate return payload: join the confirmed history trail at the copy nearest Earth's position
+   * estimate, never past the farthest point from the base, and retrace it home. Fresh ids throughout;
+   * transmitted as-is and never entering the operator's editable plan.
+   */
+  private sendReturnViaHistory(): void {
     const home = this.map.baseStation;
     const trail = this.reportedTrail;
     const est = this.prediction.stateAtNow;
@@ -597,6 +651,7 @@ export class MissionSimulation {
   /** Clear all waypoints and immediately send STOP command */
   clearRouteAndStop(): void {
     this.plannedWaypoints = [];
+    this.returnQueued = false;
     this.transmitRouteCommand('HALT / Clear route');
   }
 
