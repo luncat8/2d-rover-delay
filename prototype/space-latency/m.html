@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SPACE LATENCY — two-planet signal delay</title>
+<style>
+	body { margin:0; display:flex; height:100vh; background:#05070a; color:#cfe3d8;
+		font-family:ui-monospace,Menlo,Consolas,monospace; overflow:hidden; }
+	#hud { width:300px; flex:0 0 300px; padding:14px 16px; background:#0b0f14;
+		border-right:1px solid #22303c; overflow-y:auto; font-size:12px; line-height:1.5; }
+	#hud h1 { font-size:14px; margin:0 0 2px; letter-spacing:.16em; color:#e8b34b; font-weight:600; }
+	#hud .sub { color:#7d8b96; font-size:11px; margin-bottom:10px; }
+	#hud h2 { font-size:10px; letter-spacing:.16em; color:#57c8b4; margin:14px 0 5px; font-weight:600; }
+	.row { display:flex; justify-content:space-between; gap:8px; }
+	.row .k { color:#7d8b96; }
+	.row .v { color:#e6f0e9; text-align:right; }
+	#stage { flex:1; position:relative; }
+	#view { position:absolute; inset:0; touch-action:none; }
+	input[type=range] { width:100%; accent-color:#e8b34b; }
+	button { width:100%; margin-top:8px; padding:7px; background:#141d26; color:#e8b34b;
+		border:1px solid #31414f; font:inherit; font-size:11px; letter-spacing:.14em; cursor:pointer; }
+	button:hover { background:#1b2836; }
+	#logList { list-style:none; margin:6px 0 0; padding:0; font-size:11px; line-height:1.5; }
+	#logList li { color:#9fb0a8; border-top:1px solid #1a242e; padding:3px 0; }
+	#logList li.go { color:#57c8b4; }
+	#logList li.ok { color:#e8b34b; }
+	.hint { color:#7d8b96; font-size:11px; margin-top:10px; }
+	.amber { color:#e8b34b; } .cyan { color:#57c8b4; }
+</style>
+</head>
+<body>
+<aside id="hud">
+	<h1>SPACE LATENCY</h1>
+	<div class="sub">two planets · one star<br>distance &amp; round-trip vs time</div>
+
+	<h2>LINK NOW</h2>
+	<div class="row"><span class="k">clock</span><span class="v" id="roClock">T+ 00:00</span></div>
+	<div class="row"><span class="k">separation</span><span class="v" id="roSep">—</span></div>
+	<div class="row"><span class="k">one-way (now)</span><span class="v" id="roOne">—</span></div>
+	<div class="row"><span class="k">round-trip (now)</span><span class="v" id="roRt">—</span></div>
+	<div class="row"><span class="k">RT over cycle</span><span class="v" id="roRange">—</span></div>
+	<div class="row"><span class="k">messages in flight</span><span class="v" id="roFlight">0</span></div>
+
+	<h2>PLANET A · INNER <span class="cyan">●</span></h2>
+	<div class="row"><span class="k">orbit radius</span><span class="v" id="aVal">5.0 AU</span></div>
+	<input type="range" id="aIn" min="1" max="12" step="0.1" value="5">
+	<div class="row"><span class="k">period</span><span class="v" id="aPer">—</span></div>
+
+	<h2>PLANET B · OUTER <span class="amber">●</span></h2>
+	<div class="row"><span class="k">orbit radius</span><span class="v" id="bVal">7.0 AU</span></div>
+	<input type="range" id="bIn" min="1" max="14" step="0.1" value="7">
+	<div class="row"><span class="k">period</span><span class="v" id="bPer">—</span></div>
+
+	<h2>SIGNAL</h2>
+	<div class="row"><span class="k">speed</span><span class="v" id="sigVal">×1.00 c</span></div>
+	<input type="range" id="sigIn" min="0.25" max="4" step="0.25" value="1">
+	<div class="row"><span class="k">effective</span><span class="v" id="sigEff">0.40 AU/s</span></div>
+	<div class="hint">calibration @1c: defaults 5/7 AU → min separation 2.0 AU → RT 2·2/0.40 = <span class="amber">10.0 s</span></div>
+
+	<h2>ANIMATION</h2>
+	<div class="row"><span class="k">global speed</span><span class="v" id="animVal">×1.0</span></div>
+	<input type="range" id="animIn" min="0.1" max="8" step="0.1" value="1">
+
+	<button id="sendBtn">SEND MESSAGE</button>
+	<button id="copyBtn">COPY SETTINGS (.js)</button>
+	<ul id="logList"></ul>
+
+	<div class="hint">
+		thin ring = signal (schematic: tracks sender, expands at constant v)<br>
+		arrival fires at receiver <span class="amber">near limb</span> — live intercept, not Δ/v at send<br>
+		RT = 2Δ / v · outer orbit = 60 s @7 AU (Kepler T ∝ a<sup>3/2</sup>)
+	</div>
+</aside>
+<div id="stage"><canvas id="view"></canvas></div>
+<script>
+// owns: standalone space-latency prototype (map, chart, pulses, controls)
+// edit for: orbit/signal calibration, sliders, charts, message ring behaviour
+const $ = id => document.getElementById(id);
+
+// 0.40 AU/s @1c: at default min separation (7-5=2 AU) RT = 2*2/0.4 = 10 s exactly.
+const SIG_AU_PER_S = 0.4;
+const REF_OUTER_AU = 7;
+const REF_OUTER_PERIOD_S = 60;
+const PLANET_R_PX = 10;
+const CHART_WIN_S = 180;
+const HIST_N = 8192;
+const PULSE_MAX = 16;
+const FLASH_MAX = 12;
+const EVT_MAX = 64;
+const STAR_N = 150;
+const SL_COLORS = ["#57c8b4", "#e8b34b"];
+const SL_NAMES = ["A", "B"];
+
+function periodS(a) { return REF_OUTER_PERIOD_S * Math.pow(a / REF_OUTER_AU, 1.5); }
+function signalOneWayS(distAU, speedC) { return distAU / (SIG_AU_PER_S * speedC); }
+function signalRoundTripS(distAU, speedC) { return 2 * distAU / (SIG_AU_PER_S * speedC); }
+function separationAU(p, q) {
+	const dx = p.x - q.x, dy = p.y - q.y;
+	return Math.sqrt(dx * dx + dy * dy);
+}
+function signalRoundTripBetween(p, q, speedC) { return signalRoundTripS(separationAU(p, q), speedC); }
+// Near limb first: centre distance would let the ring overlap the disc by 2r before firing.
+function ringReached(distCentreAU, ringRAU, planetRAU) { return ringRAU >= distCentreAU - planetRAU; }
+
+const SL = { t: 0, aA: 5, aB: 7, sigC: 1, anim: 1, thA: 0, thB: 0, sendNext: 0, msgSeq: 0 };
+const posA = { x: 0, y: 0 }, posB = { x: 0, y: 0 }, hitPt = { x: 0, y: 0 };
+const view = { cw: 0, ch: 0, dpr: 1, cx: 0, cy: 0, scale: 30, mapH: 0, chartH: 0 };
+const el = {};
+let viewEl = null, stageEl = null, ctx2d = null, hudNextAt = 0, histAcc = 0, copyTimer = 0;
+
+const pulses = [];
+for (let i = 0; i < PULSE_MAX; i++)
+	pulses.push({ on: false, from: 0, to: 1, rAU: 0, t0: 0, tMsg0: 0, v: 0, sepMsg0: 0, msg: 0, leg: 0 });
+const flashes = [];
+for (let i = 0; i < FLASH_MAX; i++) flashes.push({ on: false, x: 0, y: 0, t0: 0, ci: 0 });
+const evts = [];
+for (let i = 0; i < EVT_MAX; i++) evts.push({ t: -1e9, kind: 0, ci: 0 });
+let evtHead = 0;
+const histT = new Float32Array(HIST_N), histD = new Float32Array(HIST_N);
+let histHead = 0, histCount = 0;
+const starX = new Float32Array(STAR_N), starY = new Float32Array(STAR_N), starB = new Float32Array(STAR_N);
+
+function planetPos(idx, out) {
+	if (idx === 0) { out.x = SL.aA * Math.cos(SL.thA); out.y = SL.aA * Math.sin(SL.thA); }
+	else { out.x = SL.aB * Math.cos(SL.thB); out.y = SL.aB * Math.sin(SL.thB); }
+}
+function refreshPos() { planetPos(0, posA); planetPos(1, posB); }
+function planetAtAU(idx, th, out) {
+	const a = idx === 0 ? SL.aA : SL.aB;
+	out.x = a * Math.cos(th); out.y = a * Math.sin(th);
+}
+
+function pushHist(t, d) {
+	histT[histHead] = t; histD[histHead] = d;
+	histHead = (histHead + 1) % HIST_N;
+	if (histCount < HIST_N) histCount++;
+}
+function addEvent(t, kind, ci) {
+	evts[evtHead].t = t; evts[evtHead].kind = kind; evts[evtHead].ci = ci;
+	evtHead = (evtHead + 1) % EVT_MAX;
+}
+function spawnFlash(x, y, ci) {
+	for (let i = 0; i < FLASH_MAX; i++) {
+		if (flashes[i].on) continue;
+		flashes[i].on = true; flashes[i].x = x; flashes[i].y = y;
+		flashes[i].t0 = SL.t; flashes[i].ci = ci;
+		return;
+	}
+}
+function logMsg(text, cls) {
+	const li = document.createElement("li");
+	li.textContent = text;
+	if (cls) li.className = cls;
+	const list = el.logList;
+	list.insertBefore(li, list.firstChild);
+	while (list.children.length > 7) list.removeChild(list.lastChild);
+}
+function fmtT(t) {
+	const m = Math.floor(t / 60), s = Math.floor(t % 60);
+	return "T+ " + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+}
+
+function spawnPulse(from, msg, leg, tMsg0, sepMsg0) {
+	for (let i = 0; i < PULSE_MAX; i++) {
+		const p = pulses[i];
+		if (p.on) continue;
+		p.on = true; p.from = from; p.to = 1 - from; p.rAU = 0;
+		p.t0 = SL.t; p.tMsg0 = tMsg0; p.msg = msg; p.leg = leg;
+		p.v = SIG_AU_PER_S * SL.sigC;
+		p.sepMsg0 = sepMsg0 === undefined ? separationAU(posA, posB) : sepMsg0;
+		return true;
+	}
+	return false;
+}
+function sendMessage() {
+	refreshPos();
+	const from = SL.sendNext;
+	SL.msgSeq++;
+	const sep = separationAU(posA, posB);
+	const rt0 = signalRoundTripS(sep, SL.sigC);
+	if (!spawnPulse(from, SL.msgSeq, 0, SL.t, sep)) { logMsg("MSG#" + SL.msgSeq + " DROPPED — ring pool full"); return false; }
+	SL.sendNext = 1 - from;
+	addEvent(SL.t, 0, from);
+	logMsg(fmtT(SL.t) + " MSG#" + SL.msgSeq + " " + SL_NAMES[from] + "→" + SL_NAMES[1 - from] +
+		" SENT · Δ " + sep.toFixed(2) + " AU · RT(now) " + rt0.toFixed(1) + "s", "go");
+	return true;
+}
+function completeLeg(p, legDt) {
+	// hitPt = receiver near-limb point in AU, toward the ring centre (sender).
+	if (p.leg === 0) {
+		addEvent(SL.t, 1, p.from);
+		logMsg(fmtT(SL.t) + " MSG#" + p.msg + " " + SL_NAMES[p.from] + "→" + SL_NAMES[p.to] +
+			" ARRIVED +" + legDt.toFixed(1) + "s · reply sent");
+		spawnPulse(p.to, p.msg, 1, p.tMsg0, p.sepMsg0);
+	} else {
+		addEvent(SL.t, 2, p.from);
+		const meas = SL.t - p.tMsg0;
+		logMsg(fmtT(SL.t) + " MSG#" + p.msg + " BACK AT " + SL_NAMES[p.to] +
+			" · RT " + meas.toFixed(1) + "s · Δ" + p.sepMsg0.toFixed(2) + " AU at send", "ok");
+	}
+}
+function stepPulses(dt) {
+	const planetRAU = PLANET_R_PX / view.scale;
+	for (let i = 0; i < PULSE_MAX; i++) {
+		const p = pulses[i];
+		if (!p.on || SL.t - p.t0 <= 0) continue;
+		const sx = p.from === 0 ? posA.x : posB.x, sy = p.from === 0 ? posA.y : posB.y;
+		const rx = p.to === 0 ? posA.x : posB.x, ry = p.to === 0 ? posA.y : posB.y;
+		const dx = rx - sx, dy = ry - sy;
+		const distC = Math.sqrt(dx * dx + dy * dy);
+		// Radius locked to the speed captured at send: fitting it to the moving
+		// receiver made the ring speed vary. Arrival is the live limb intercept,
+		// so a leg can differ from the instantaneous Δ/v readout at send.
+		p.rAU = p.v * (SL.t - p.t0);
+		if (!ringReached(distC, p.rAU, planetRAU)) continue;
+		if (distC > 1e-9) {
+			hitPt.x = rx - dx / distC * planetRAU;
+			hitPt.y = ry - dy / distC * planetRAU;
+		} else { hitPt.x = rx; hitPt.y = ry; }
+		spawnFlash(hitPt.x, hitPt.y, p.from);
+		const legDt = SL.t - p.t0;
+		p.on = false;
+		completeLeg(p, legDt);
+	}
+}
+function stepSim(dt) {
+	if (dt <= 0) return;
+	const omA = 6.2831853 / periodS(SL.aA), omB = 6.2831853 / periodS(SL.aB);
+	let n = Math.ceil(dt / 0.05);
+	if (n > 600) n = 600;
+	const h = dt / n;
+	for (let i = 0; i < n; i++) {
+		SL.t += h; SL.thA += omA * h; SL.thB += omB * h;
+		refreshPos();
+		stepPulses(h);
+		for (let k = 0; k < FLASH_MAX; k++)
+			if (flashes[k].on && SL.t - flashes[k].t0 > 0.9) flashes[k].on = false;
+		histAcc += h;
+		if (histAcc >= 0.25) {
+			histAcc -= 0.25;
+			pushHist(SL.t, separationAU(posA, posB));
+		}
+	}
+}
+
+function computeLayout() {
+	view.chartH = Math.max(130, Math.min(view.ch * 0.36, view.ch - 210));
+	view.mapH = view.ch - view.chartH;
+	view.cx = view.cw / 2;
+	view.cy = view.mapH / 2;
+	const fitR = Math.max(SL.aA, SL.aB, 2.5) + 1.15;
+	view.scale = Math.max(1, (Math.min(view.cw, view.mapH) / 2 - 30) / fitR);
+}
+function fitView() {
+	const w = stageEl.clientWidth, h = stageEl.clientHeight;
+	view.dpr = Math.min(2, window.devicePixelRatio || 1);
+	viewEl.width = Math.round(w * view.dpr);
+	viewEl.height = Math.round(h * view.dpr);
+	view.cw = w; view.ch = h;
+	computeLayout();
+}
+function auX(xau) { return view.cx + xau * view.scale; }
+function auY(yau) { return view.cy + yau * view.scale; }
+
+function drawStars() {
+	ctx2d.fillStyle = "#8fa5b5";
+	for (let i = 0; i < STAR_N; i++) {
+		ctx2d.globalAlpha = starB[i];
+		ctx2d.fillRect(auX(starX[i]), auY(starY[i]), 1.4, 1.4);
+	}
+	ctx2d.globalAlpha = 1;
+}
+function drawStar() {
+	const x = view.cx, y = view.cy;
+	ctx2d.globalAlpha = 0.10; ctx2d.fillStyle = "#e8b34b";
+	ctx2d.beginPath(); ctx2d.arc(x, y, 44, 0, 6.2832); ctx2d.fill();
+	ctx2d.globalAlpha = 0.18;
+	ctx2d.beginPath(); ctx2d.arc(x, y, 27, 0, 6.2832); ctx2d.fill();
+	ctx2d.globalAlpha = 0.9; ctx2d.strokeStyle = "#e8b34b"; ctx2d.lineWidth = 1;
+	ctx2d.beginPath();
+	ctx2d.moveTo(x - 34, y); ctx2d.lineTo(x + 34, y);
+	ctx2d.moveTo(x, y - 34); ctx2d.lineTo(x, y + 34);
+	ctx2d.stroke();
+	ctx2d.fillStyle = "#f5d98b";
+	ctx2d.beginPath(); ctx2d.arc(x, y, 8, 0, 6.2832); ctx2d.fill();
+	ctx2d.globalAlpha = 1;
+}
+function drawOrbitRing(a, ci) {
+	ctx2d.strokeStyle = SL_COLORS[ci];
+	ctx2d.globalAlpha = 0.35;
+	ctx2d.lineWidth = 1;
+	ctx2d.beginPath();
+	ctx2d.arc(view.cx, view.cy, a * view.scale, 0, 6.2832);
+	ctx2d.stroke();
+	ctx2d.globalAlpha = 1;
+	ctx2d.fillStyle = SL_COLORS[ci];
+	ctx2d.font = "10px ui-monospace,monospace";
+	ctx2d.textAlign = "left";
+	ctx2d.fillText(a.toFixed(1) + " AU", view.cx + 4, view.cy - a * view.scale - 5);
+}
+function drawPlanet(pos, a, ci) {
+	const x = auX(pos.x), y = auY(pos.y);
+	ctx2d.fillStyle = SL_COLORS[ci];
+	ctx2d.beginPath(); ctx2d.arc(x, y, PLANET_R_PX, 0, 6.2832); ctx2d.fill();
+	ctx2d.fillStyle = "rgba(0,0,0,0.35)";
+	ctx2d.beginPath(); ctx2d.arc(x + 3.5, y + 3.5, PLANET_R_PX - 3, 0.4, 4.6); ctx2d.lineWidth = 3;
+	ctx2d.strokeStyle = "rgba(0,0,0,0.35)"; ctx2d.stroke();
+	ctx2d.strokeStyle = "rgba(230,240,233,0.7)"; ctx2d.lineWidth = 1;
+	ctx2d.beginPath(); ctx2d.arc(x, y, PLANET_R_PX, 0, 6.2832); ctx2d.stroke();
+	ctx2d.fillStyle = "#e6f0e9";
+	ctx2d.font = "11px ui-monospace,monospace";
+	ctx2d.textAlign = "center";
+	ctx2d.fillText(SL_NAMES[ci] + " " + a.toFixed(1) + "AU", x, y - PLANET_R_PX - 6);
+}
+function drawPulses() {
+	ctx2d.lineWidth = 1;
+	for (let i = 0; i < PULSE_MAX; i++) {
+		const p = pulses[i];
+		if (!p.on) continue;
+		const s = p.from === 0 ? posA : posB;
+		ctx2d.strokeStyle = SL_COLORS[p.from];
+		ctx2d.globalAlpha = 0.9;
+		ctx2d.beginPath();
+		ctx2d.arc(auX(s.x), auY(s.y), p.rAU * view.scale, 0, 6.2832);
+		ctx2d.stroke();
+	}
+	ctx2d.globalAlpha = 1;
+}
+function drawFlashes() {
+	ctx2d.lineWidth = 1.4;
+	for (let i = 0; i < FLASH_MAX; i++) {
+		const f = flashes[i];
+		if (!f.on) continue;
+		const age = SL.t - f.t0, k = age / 0.9;
+		ctx2d.globalAlpha = Math.max(0, 1 - k);
+		ctx2d.strokeStyle = SL_COLORS[f.ci];
+		ctx2d.beginPath();
+		ctx2d.arc(auX(f.x), auY(f.y), PLANET_R_PX * (0.4 + 1.6 * k), 0, 6.2832);
+		ctx2d.stroke();
+	}
+	ctx2d.globalAlpha = 1;
+}
+function drawSeparation(sep) {
+	const ax = auX(posA.x), ay = auY(posA.y), bx = auX(posB.x), by = auY(posB.y);
+	ctx2d.save();
+	ctx2d.setLineDash([4, 4]);
+	ctx2d.strokeStyle = "rgba(207,227,216,0.5)";
+	ctx2d.lineWidth = 1;
+	ctx2d.beginPath(); ctx2d.moveTo(ax, ay); ctx2d.lineTo(bx, by); ctx2d.stroke();
+	ctx2d.setLineDash([]);
+	ctx2d.restore();
+	const l1 = "Δ " + sep.toFixed(2) + " AU";
+	const l2 = "RT " + signalRoundTripS(sep, SL.sigC).toFixed(1) + " s";
+	const wbox = Math.max(l1.length, l2.length) * 6.6 + 14;
+	const mx = (ax + bx) / 2, my = (ay + by) / 2;
+	ctx2d.fillStyle = "rgba(5,7,10,0.82)";
+	ctx2d.fillRect(mx - wbox / 2, my - 21, wbox, 34);
+	ctx2d.strokeStyle = "rgba(87,200,180,0.5)";
+	ctx2d.strokeRect(mx - wbox / 2 + 0.5, my - 21 + 0.5, wbox - 1, 33);
+	ctx2d.fillStyle = "#e6f0e9";
+	ctx2d.font = "11px ui-monospace,monospace";
+	ctx2d.textAlign = "center";
+	ctx2d.fillText(l1, mx, my - 7);
+	ctx2d.fillStyle = "#e8b34b";
+	ctx2d.fillText(l2, mx, my + 8);
+}
+function drawMapClock() {
+	ctx2d.fillStyle = "#cfe3d8";
+	ctx2d.font = "13px ui-monospace,monospace";
+	ctx2d.textAlign = "left";
+	ctx2d.fillText(fmtT(SL.t), 14, 24);
+	ctx2d.fillStyle = "#7d8b96";
+	ctx2d.font = "10px ui-monospace,monospace";
+	ctx2d.fillText("anim ×" + SL.anim.toFixed(1) + " · outer orbit " + periodS(SL.aB).toFixed(1) + "s", 14, 40);
+}
+function plotPanel(yTop, yBot, mode) {
+	const x0 = 58, x1 = view.cw - 58;
+	const dMin = Math.abs(SL.aA - SL.aB), dMax = SL.aA + SL.aB;
+	const vMax = mode === 0 ? dMax : signalRoundTripS(dMax, SL.sigC);
+	const vMin = mode === 0 ? dMin : signalRoundTripS(dMin, SL.sigC);
+	ctx2d.strokeStyle = "rgba(125,139,150,0.25)";
+	ctx2d.lineWidth = 1;
+	ctx2d.beginPath(); ctx2d.moveTo(x0, yBot); ctx2d.lineTo(x1, yBot); ctx2d.stroke();
+	ctx2d.save();
+	ctx2d.setLineDash([3, 4]);
+	ctx2d.strokeStyle = "rgba(125,139,150,0.45)";
+	ctx2d.beginPath();
+	ctx2d.moveTo(x0, yBot - (vMin / vMax) * (yBot - yTop));
+	ctx2d.lineTo(x1, yBot - (vMin / vMax) * (yBot - yTop));
+	ctx2d.stroke();
+	ctx2d.restore();
+	const tEnd = SL.t, tStart = tEnd - CHART_WIN_S;
+	let started = false;
+	ctx2d.strokeStyle = mode === 0 ? "#cfe3d8" : "#e8b34b";
+	ctx2d.lineWidth = 1.5;
+	ctx2d.beginPath();
+	const startIdx = histCount < HIST_N ? 0 : histHead;
+	for (let k = 0; k < histCount; k++) {
+		const idx = (startIdx + k) % HIST_N;
+		const t = histT[idx];
+		if (t < tStart) continue;
+		const d = histD[idx];
+		const v = mode === 0 ? d : signalRoundTripS(d, SL.sigC);
+		const x = x0 + (t - tStart) / CHART_WIN_S * (x1 - x0);
+		const y = yBot - (v / vMax) * (yBot - yTop);
+		if (!started) { ctx2d.moveTo(x, y); started = true; }
+		else ctx2d.lineTo(x, y);
+	}
+	if (started) ctx2d.stroke();
+	ctx2d.fillStyle = "#7d8b96";
+	ctx2d.font = "10px ui-monospace,monospace";
+	ctx2d.textAlign = "left";
+	ctx2d.fillText(mode === 0 ? "DISTANCE · AU" : "ROUND-TRIP · s", x0, yTop - 4);
+	ctx2d.textAlign = "right";
+	ctx2d.fillText((mode === 0 ? dMax.toFixed(1) : vMax.toFixed(0) + "s"), x1, yTop - 4);
+	ctx2d.textAlign = "right";
+	ctx2d.fillText("min " + (mode === 0 ? vMin.toFixed(1) : vMin.toFixed(1) + "s"), x1, yBot - (vMin / vMax) * (yBot - yTop) + 3);
+}
+function drawChart() {
+	const top = view.mapH;
+	ctx2d.fillStyle = "rgba(11,15,20,0.92)";
+	ctx2d.fillRect(0, top, view.cw, view.chartH);
+	ctx2d.strokeStyle = "#22303c";
+	ctx2d.lineWidth = 1;
+	ctx2d.beginPath(); ctx2d.moveTo(0, top + 0.5); ctx2d.lineTo(view.cw, top + 0.5); ctx2d.stroke();
+	const innerTop = top + 20;
+	const panelH = (view.chartH - 30) / 2;
+	plotPanel(innerTop, innerTop + panelH - 14, 0);
+	plotPanel(innerTop + panelH + 6, innerTop + panelH * 2 - 8, 1);
+	// event ticks on the RT panel: send / arrived / back
+	const x0 = 58, x1 = view.cw - 58, yTick = innerTop + panelH + 6;
+	const tStart = SL.t - CHART_WIN_S;
+	ctx2d.lineWidth = 1.4;
+	for (let i = 0; i < EVT_MAX; i++) {
+		const e = evts[i];
+		if (e.t < tStart) continue;
+		const x = x0 + (e.t - tStart) / CHART_WIN_S * (x1 - x0);
+		ctx2d.strokeStyle = e.kind === 1 ? "#e6f0e9" : SL_COLORS[e.ci];
+		ctx2d.beginPath();
+		ctx2d.moveTo(x, yTick + (e.kind === 0 ? 0 : 5));
+		ctx2d.lineTo(x, yTick + (e.kind === 0 ? 5 : 11));
+		ctx2d.stroke();
+	}
+	ctx2d.lineWidth = 1;
+}
+function render() {
+	if (!ctx2d || view.cw <= 0) return;
+	computeLayout();
+	refreshPos();
+	ctx2d.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+	ctx2d.fillStyle = "#05070a";
+	ctx2d.fillRect(0, 0, view.cw, view.mapH);
+	drawStars();
+	drawStar();
+	drawOrbitRing(SL.aA, 0);
+	drawOrbitRing(SL.aB, 1);
+	const sep = separationAU(posA, posB);
+	drawSeparation(sep);
+	drawPlanet(posA, SL.aA, 0);
+	drawPlanet(posB, SL.aB, 1);
+	drawPulses();
+	drawFlashes();
+	drawMapClock();
+	drawChart();
+}
+
+function hudUpdate() {
+	const sep = separationAU(posA, posB);
+	el.roClock.textContent = fmtT(SL.t);
+	el.roSep.textContent = sep.toFixed(2) + " AU";
+	el.roOne.textContent = signalOneWayS(sep, SL.sigC).toFixed(1) + " s";
+	el.roRt.textContent = signalRoundTripS(sep, SL.sigC).toFixed(1) + " s";
+	el.roRange.textContent = signalRoundTripS(Math.abs(SL.aA - SL.aB), SL.sigC).toFixed(1) +
+		"–" + signalRoundTripS(SL.aA + SL.aB, SL.sigC).toFixed(1) + " s";
+	let n = 0;
+	for (let i = 0; i < PULSE_MAX; i++) if (pulses[i].on) n++;
+	el.roFlight.textContent = String(n);
+}
+function updateSliderLabels() {
+	el.aVal.textContent = SL.aA.toFixed(1) + " AU";
+	el.aPer.textContent = periodS(SL.aA).toFixed(1) + " s/orbit";
+	el.bVal.textContent = SL.aB.toFixed(1) + " AU";
+	el.bPer.textContent = periodS(SL.aB).toFixed(1) + " s/orbit";
+	el.sigVal.textContent = "×" + SL.sigC.toFixed(2) + " c";
+	el.sigEff.textContent = (SIG_AU_PER_S * SL.sigC).toFixed(2) + " AU/s";
+	el.animVal.textContent = "×" + SL.anim.toFixed(1);
+}
+function settingsJS() {
+	const sep = separationAU(posA, posB);
+	return "const SPACE_LATENCY = {\n" +
+		"\tinnerAU: " + SL.aA.toFixed(1) + ",\n" +
+		"\touterAU: " + SL.aB.toFixed(1) + ",\n" +
+		"\tsignalSpeedC: " + SL.sigC.toFixed(2) + ",\n" +
+		"\tanimSpeed: " + SL.anim.toFixed(1) + ",\n" +
+		"\tsignalAUPerSec: " + (SIG_AU_PER_S * SL.sigC).toFixed(3) + ",\n" +
+		"\tinnerPeriodS: " + periodS(SL.aA).toFixed(1) + ",\n" +
+		"\touterPeriodS: " + periodS(SL.aB).toFixed(1) + ",\n" +
+		"\tseparationAU: " + sep.toFixed(2) + ",\n" +
+		"\toneWayS: " + signalOneWayS(sep, SL.sigC).toFixed(1) + ",\n" +
+		"\troundTripS: " + signalRoundTripS(sep, SL.sigC).toFixed(1) + ",\n" +
+		"\troundTripMinS: " + signalRoundTripS(Math.abs(SL.aA - SL.aB), SL.sigC).toFixed(1) + ",\n" +
+		"};\n";
+}
+function copySettings() {
+	const txt = settingsJS();
+	const done = ok => {
+		el.copyBtn.textContent = ok ? "COPIED ✓" : "COPY FAILED — SEE CONSOLE";
+		if (!ok) console.log(txt);
+		clearTimeout(copyTimer);
+		copyTimer = setTimeout(() => { el.copyBtn.textContent = "COPY SETTINGS (.js)"; }, 1800);
+	};
+	if (navigator.clipboard && navigator.clipboard.writeText) {
+		navigator.clipboard.writeText(txt).then(() => done(true), () => done(false));
+		return;
+	}
+	const ta = document.createElement("textarea");
+	ta.value = txt;
+	document.body.appendChild(ta);
+	ta.select();
+	let ok = false;
+	try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+	document.body.removeChild(ta);
+	done(ok);
+}
+
+function seedStars() {
+	let seed = 1234567;
+	for (let i = 0; i < STAR_N; i++) {
+		seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+		starX[i] = (seed / 0x7fffffff - 0.5) * 34;
+		seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+		starY[i] = (seed / 0x7fffffff - 0.5) * 34;
+		starB[i] = 0.15 + 0.5 * ((seed >> 8) % 100) / 100;
+	}
+}
+function prefillHistory() {
+	const pa = { x: 0, y: 0 }, pb = { x: 0, y: 0 };
+	const omA = 6.2831853 / periodS(SL.aA), omB = 6.2831853 / periodS(SL.aB);
+	for (let t = -CHART_WIN_S; t <= 0; t += 0.25) {
+		planetAtAU(0, SL.thA + omA * t, pa);
+		planetAtAU(1, SL.thB + omB * t, pb);
+		pushHist(t, separationAU(pa, pb));
+	}
+}
+function grabEls() {
+	const ids = ["view", "stage", "roClock", "roSep", "roOne", "roRt", "roRange", "roFlight",
+		"aIn", "aVal", "aPer", "bIn", "bVal", "bPer", "sigIn", "sigVal", "sigEff",
+		"animIn", "animVal", "sendBtn", "copyBtn", "logList"];
+	for (let i = 0; i < ids.length; i++) el[ids[i]] = $(ids[i]);
+}
+function frame(ts) {
+	requestAnimationFrame(frame);
+	if (!frame.last) frame.last = ts;
+	const realDt = Math.min(0.1, Math.max(0, (ts - frame.last) / 1000));
+	frame.last = ts;
+	stepSim(realDt * SL.anim);
+	if (ts >= hudNextAt) {
+		hudNextAt = ts + 150;
+		hudUpdate();
+	}
+	render();
+}
+function init() {
+	grabEls();
+	viewEl = el.view;
+	stageEl = el.stage;
+	ctx2d = viewEl.getContext("2d");
+	fitView();
+	seedStars();
+	refreshPos();
+	prefillHistory();
+	updateSliderLabels();
+	window.addEventListener("resize", fitView);
+	el.aIn.addEventListener("input", () => { SL.aA = parseFloat(el.aIn.value); updateSliderLabels(); });
+	el.bIn.addEventListener("input", () => { SL.aB = parseFloat(el.bIn.value); updateSliderLabels(); });
+	el.sigIn.addEventListener("input", () => { SL.sigC = parseFloat(el.sigIn.value); updateSliderLabels(); });
+	el.animIn.addEventListener("input", () => { SL.anim = parseFloat(el.animIn.value); updateSliderLabels(); });
+	el.sendBtn.addEventListener("click", sendMessage);
+	el.copyBtn.addEventListener("click", copySettings);
+	logMsg("LINK READY — press SEND MESSAGE", "go");
+	requestAnimationFrame(frame);
+}
+if (typeof document !== "undefined") init();
+if (typeof module !== "undefined" && module.exports)
+	module.exports = { SIG_AU_PER_S, periodS, signalOneWayS, signalRoundTripS, signalRoundTripBetween, separationAU, ringReached };
+</script>
+</body>
+</html>

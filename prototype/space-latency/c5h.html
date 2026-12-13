@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Planet Distance &amp; Signal Round-Trip</title>
+<style>
+  body {
+    font-family: system-ui, sans-serif;
+    background: #0b0f1a;
+    color: #e6e9f0;
+    margin: 20px;
+  }
+  h1 { font-size: 1.4em; margin: 0 0 12px; }
+  .controls {
+    display: flex;
+    gap: 16px 24px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+    align-items: center;
+  }
+  .controls label {
+    display: flex;
+    flex-direction: column;
+    font-size: 0.9em;
+    min-width: 260px;
+  }
+  .controls input[type="range"] { width: 260px; }
+  button {
+    background: #1e2a44;
+    color: #e6e9f0;
+    border: 1px solid #3a4a6e;
+    border-radius: 6px;
+    padding: 8px 16px;
+    font-size: 0.95em;
+    cursor: pointer;
+  }
+  button:hover { background: #26365a; }
+  .readout {
+    font-family: monospace;
+    font-size: 0.95em;
+    line-height: 1.6;
+    margin-bottom: 14px;
+    background: #141a2b;
+    padding: 10px 14px;
+    border-radius: 6px;
+    display: inline-block;
+    min-width: min(520px, calc(100% - 28px));
+  }
+  canvas {
+    background: #111827;
+    border-radius: 6px;
+    display: block;
+    margin-bottom: 16px;
+    max-width: 100%;
+    height: auto;
+  }
+  .legend, .note {
+    font-size: 0.85em;
+    color: #9aa3b8;
+  }
+  .legend { margin-bottom: 8px; }
+  .sw {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border-radius: 2px;
+    vertical-align: middle;
+    margin-right: 4px;
+  }
+</style>
+</head>
+<body>
+
+<h1>Two Planets Orbiting a Star</h1>
+
+<div class="controls">
+  <label>
+    Planet A orbit radius: <span id="rAVal">5.0</span> AU
+    <input type="range" id="rA" min="0" max="10" step="0.1" value="5">
+  </label>
+  <label>
+    Planet B orbit radius: <span id="rBVal">7.0</span> AU
+    <input type="range" id="rB" min="2" max="12" step="0.1" value="7">
+  </label>
+  <label>
+    Planet speed: <span id="pVal">0.7</span>×
+    <input type="range" id="pSpeed" min="0" max="1.4" step="0.1" value="0.7">
+  </label>
+  <label>
+    Signal speed: <span id="vVal">3.00</span> AU/s
+    <input type="range" id="vSig" min="0.1" max="5.9" step="0.01" value="3">
+  </label>
+  <label>
+    Global animation speed: <span id="gVal">0.4</span>×
+    <input type="range" id="gSpeed" min="0" max="0.8" step="0.1" value="0.4">
+  </label>
+  <button id="sendBtn" type="button">Send message</button>
+  <button id="copyBtn" type="button">Copy settings</button>
+</div>
+
+<div class="readout" id="readout" aria-live="polite"></div>
+
+<canvas id="mapCanvas" width="700" height="700"></canvas>
+
+<div class="legend">
+  <span class="sw" style="background:#4fc3f7"></span>distance (AU, left axis) &nbsp;
+  <span class="sw" style="background:#ffb74d"></span>signal round trip (s, right axis)
+</div>
+<canvas id="plotCanvas" width="700" height="320"></canvas>
+
+<script>
+"use strict";
+
+// Default values and slider starting positions.
+const settings = {
+  rA: 5.0,
+  rB: 7.0,
+  planetSpeed: 0.7,
+  signalSpeed: 3.00,
+  globalSpeed: 0.4
+};
+
+const OUTER_PERIOD_S = 60;
+const MAX_FRAME_DT = 0.25;
+const MAX_MESSAGES = 20;
+
+// ---------- State ----------
+let rA = settings.rA;
+let rB = settings.rB;
+let vSig = settings.signalSpeed;
+let planetRate = settings.planetSpeed;
+let globalSpeed = settings.globalSpeed;
+let messages = [];
+let currentT = 0;
+let simT = 0;
+let lastTs = null;
+
+// ---------- DOM ----------
+const $ = id => document.getElementById(id);
+
+const rAInput = $("rA");
+const rBInput = $("rB");
+const pInput = $("pSpeed");
+const vInput = $("vSig");
+const gInput = $("gSpeed");
+
+const rAVal = $("rAVal");
+const rBVal = $("rBVal");
+const pVal = $("pVal");
+const vVal = $("vVal");
+const gVal = $("gVal");
+
+const readout = $("readout");
+const sendBtn = $("sendBtn");
+const copyBtn = $("copyBtn");
+const mapCanvas = $("mapCanvas");
+const plotCanvas = $("plotCanvas");
+const mctx = mapCanvas.getContext("2d");
+const pctx = plotCanvas.getContext("2d");
+
+// Set slider values and labels from the defaults.
+rAInput.value = settings.rA;
+rBInput.value = settings.rB;
+pInput.value = settings.planetSpeed;
+vInput.value = settings.signalSpeed;
+gInput.value = settings.globalSpeed;
+
+function updateLabels() {
+  rAVal.textContent = rA.toFixed(1);
+  rBVal.textContent = rB.toFixed(1);
+  pVal.textContent = planetRate.toFixed(1);
+  vVal.textContent = vSig.toFixed(2);
+  gVal.textContent = globalSpeed.toFixed(1);
+}
+updateLabels();
+
+// ---------- Physics ----------
+function orbitalPeriod(radius, maxRadius) {
+  if (maxRadius <= 0) return OUTER_PERIOD_S;
+  return OUTER_PERIOD_S * Math.pow(radius / maxRadius, 1.5);
+}
+
+function planetAngle(period, time) {
+  if (planetRate === 0 || period <= 0) return 0;
+  return (2 * Math.PI * time * planetRate) / period;
+}
+
+function periods() {
+  const maxRadius = Math.max(rA, rB);
+  return {
+    TA: orbitalPeriod(rA, maxRadius),
+    TB: orbitalPeriod(rB, maxRadius)
+  };
+}
+
+function planetPos(radius, period, time) {
+  const angle = planetAngle(period, time);
+  return {
+    x: radius * Math.cos(angle),
+    y: radius * Math.sin(angle)
+  };
+}
+
+function posOf(key, time) {
+  const { TA, TB } = periods();
+  return key === "A"
+    ? planetPos(rA, TA, time)
+    : planetPos(rB, TB, time);
+}
+
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function planetDistanceAt(time) {
+  return dist(posOf("A", time), posOf("B", time));
+}
+
+function signalRoundTrip(time) {
+  return (2 * planetDistanceAt(time)) / vSig;
+}
+
+// ---------- Slider events ----------
+rAInput.addEventListener("input", () => {
+  rA = Number(rAInput.value);
+  rAVal.textContent = rA.toFixed(1);
+  messages = [];
+});
+
+rBInput.addEventListener("input", () => {
+  rB = Number(rBInput.value);
+  rBVal.textContent = rB.toFixed(1);
+  messages = [];
+});
+
+pInput.addEventListener("input", () => {
+  planetRate = Number(pInput.value);
+  pVal.textContent = planetRate.toFixed(1);
+});
+
+vInput.addEventListener("input", () => {
+  vSig = Number(vInput.value);
+  vVal.textContent = vSig.toFixed(2);
+});
+
+gInput.addEventListener("input", () => {
+  globalSpeed = Number(gInput.value);
+  gVal.textContent = globalSpeed.toFixed(1);
+});
+
+// ---------- Signal travel ----------
+/*
+  Finds the first time a signal from a fixed source position reaches a moving
+  target. The slider's minimum signal speed is positive, so the search is finite.
+*/
+function findArrival(startTime, sourcePos, targetKey, speed) {
+  const f = time => dist(posOf(targetKey, time), sourcePos) -
+    speed * (time - startTime);
+
+  const step = 0.01;
+  const maxSpan = 1000;
+  let previousTime = startTime;
+
+  for (let time = startTime + step; time <= startTime + maxSpan; time += step) {
+    if (f(time) <= 0) {
+      let low = previousTime;
+      let high = time;
+
+      for (let i = 0; i < 50; i++) {
+        const mid = (low + high) / 2;
+        if (f(mid) <= 0) high = mid;
+        else low = mid;
+      }
+      return high;
+    }
+    previousTime = time;
+  }
+
+  return null;
+}
+
+sendBtn.addEventListener("click", () => {
+  const tSend = currentT;
+  const pA0 = posOf("A", tSend);
+  const tArr = findArrival(tSend, pA0, "B", vSig);
+
+  if (tArr === null) return;
+
+  const pBArr = posOf("B", tArr);
+  const tBack = findArrival(tArr, pBArr, "A", vSig);
+
+  if (tBack === null) return;
+
+  messages.push({ tSend, pA0, tArr, pBArr, tBack, v: vSig });
+  if (messages.length > MAX_MESSAGES) messages.shift();
+});
+
+// ---------- Settings copy ----------
+function settingsText() {
+  return [
+    "// Two Planets Orbiting a Star: settings",
+    "const settings = {",
+    `  rA: ${rA.toFixed(1)},`,
+    `  rB: ${rB.toFixed(1)},`,
+    `  planetSpeed: ${planetRate.toFixed(1)},`,
+    `  signalSpeed: ${vSig.toFixed(2)},`,
+    `  globalSpeed: ${globalSpeed.toFixed(1)}`,
+    "};"
+  ].join("\n");
+}
+
+function fallbackCopy(text) {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch (_) {
+    copied = false;
+  }
+
+  textarea.remove();
+  return copied;
+}
+
+copyBtn.addEventListener("click", async () => {
+  const text = settingsText();
+  let copied = false;
+
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (_) {
+      copied = fallbackCopy(text);
+    }
+  } else {
+    copied = fallbackCopy(text);
+  }
+
+  const originalText = "Copy settings";
+  copyBtn.textContent = copied ? "Copied!" : "Copy failed";
+  window.setTimeout(() => {
+    copyBtn.textContent = originalText;
+  }, 1500);
+});
+
+// ---------- Map drawing ----------
+function drawMap(time) {
+  const width = mapCanvas.width;
+  const height = mapCanvas.height;
+  const cx = width / 2;
+  const cy = height / 2;
+  const maxRadius = Math.max(rA, rB, 0.1);
+  const scale = (Math.min(width, height) / 2 - 40) / maxRadius;
+  const toPixel = point => ({
+    x: cx + point.x * scale,
+    y: cy + point.y * scale
+  });
+
+  mctx.clearRect(0, 0, width, height);
+
+  // Star
+  mctx.fillStyle = "#fdb813";
+  mctx.beginPath();
+  mctx.arc(cx, cy, 10, 0, 2 * Math.PI);
+  mctx.fill();
+
+  // Orbits
+  mctx.strokeStyle = "#2a3550";
+  mctx.lineWidth = 1;
+  [rA, rB].forEach(radius => {
+    mctx.beginPath();
+    mctx.arc(cx, cy, radius * scale, 0, 2 * Math.PI);
+    mctx.stroke();
+  });
+
+  const pA = posOf("A", time);
+  const pB = posOf("B", time);
+  const a = toPixel(pA);
+  const b = toPixel(pB);
+  const distance = dist(pA, pB);
+  const roundTrip = signalRoundTrip(time);
+
+  // Current distance line
+  mctx.strokeStyle = "#4a5878";
+  mctx.setLineDash([4, 4]);
+  mctx.beginPath();
+  mctx.moveTo(a.x, a.y);
+  mctx.lineTo(b.x, b.y);
+  mctx.stroke();
+  mctx.setLineDash([]);
+
+  // Readable labels near the midpoint
+  const mx = (a.x + b.x) / 2;
+  const my = (a.y + b.y) / 2;
+  mctx.font = "12px system-ui";
+  mctx.globalAlpha = 0.85;
+  mctx.fillStyle = "#111827";
+  mctx.fillRect(mx - 62, my - 18, 124, 34);
+  mctx.globalAlpha = 1;
+  mctx.fillStyle = "#4fc3f7";
+  mctx.fillText(`d = ${distance.toFixed(2)} AU`, mx - 54, my - 4);
+  mctx.fillStyle = "#ffb74d";
+  mctx.fillText(`RT = ${roundTrip.toFixed(1)} s`, mx - 54, my + 10);
+
+  // Planets
+  mctx.fillStyle = "#4fc3f7";
+  mctx.beginPath();
+  mctx.arc(a.x, a.y, 7, 0, 2 * Math.PI);
+  mctx.fill();
+
+  mctx.fillStyle = "#ff8a65";
+  mctx.beginPath();
+  mctx.arc(b.x, b.y, 7, 0, 2 * Math.PI);
+  mctx.fill();
+
+  mctx.font = "12px system-ui";
+  mctx.fillStyle = "#9aa3b8";
+  mctx.fillText("A", a.x + 10, a.y - 8);
+  mctx.fillText("B", b.x + 10, b.y - 8);
+
+  // Signal wavefronts
+  messages.forEach(message => {
+    if (time < message.tSend || time > message.tBack) return;
+
+    mctx.lineWidth = 1;
+    mctx.globalAlpha = 0.9;
+
+    if (time <= message.tArr) {
+      const center = toPixel(message.pA0);
+      mctx.strokeStyle = "#4fc3f7";
+      mctx.beginPath();
+      mctx.arc(
+        center.x, center.y,
+        message.v * (time - message.tSend) * scale,
+        0, 2 * Math.PI
+      );
+      mctx.stroke();
+    } else {
+      const center = toPixel(message.pBArr);
+      mctx.strokeStyle = "#ff8a65";
+      mctx.beginPath();
+      mctx.arc(
+        center.x, center.y,
+        message.v * (time - message.tArr) * scale,
+        0, 2 * Math.PI
+      );
+      mctx.stroke();
+    }
+
+    mctx.globalAlpha = 1;
+  });
+}
+
+// ---------- Plot drawing ----------
+function sampleRange(fn, start, end, samples = 500) {
+  let min = Infinity;
+  let max = -Infinity;
+
+  for (let i = 0; i <= samples; i++) {
+    const value = fn(start + (end - start) * i / samples);
+    min = Math.min(min, value);
+    max = Math.max(max, value);
+  }
+  return [min, max];
+}
+
+function drawPlot(time) {
+  const width = plotCanvas.width;
+  const height = plotCanvas.height;
+  const pad = { left: 70, right: 70, top: 20, bottom: 36 };
+  const plotWidth = width - pad.left - pad.right;
+  const plotHeight = height - pad.top - pad.bottom;
+
+  const { TA, TB } = periods();
+  const cycle = (Math.max(TA, TB) * 3) / Math.max(planetRate, 0.01);
+
+  const distanceAt = t => planetDistanceAt(t);
+  const roundTripAt = t => signalRoundTrip(t);
+
+  const [dMin, dMax] = sampleRange(distanceAt, 0, cycle);
+  const [rtMin, rtMax] = sampleRange(roundTripAt, 0, cycle);
+
+  const paddedRange = (min, max) => {
+    const span = Math.max(max - min, 1e-6);
+    return [min - span * 0.1, max + span * 0.1];
+  };
+
+  const [dLow, dHigh] = paddedRange(dMin, dMax);
+  const [rtLow, rtHigh] = paddedRange(rtMin, rtMax);
+
+  const windowLength = 3 * OUTER_PERIOD_S;
+  const t0 = Math.max(0, time - windowLength);
+  const t1 = t0 + windowLength;
+
+  const xToPx = t => pad.left + ((t - t0) / windowLength) * plotWidth;
+  const dToPx = value =>
+    pad.top + plotHeight - ((value - dLow) / (dHigh - dLow)) * plotHeight;
+  const rtToPx = value =>
+    pad.top + plotHeight - ((value - rtLow) / (rtHigh - rtLow)) * plotHeight;
+
+  pctx.clearRect(0, 0, width, height);
+
+  // Axes
+  pctx.strokeStyle = "#3a4560";
+  pctx.lineWidth = 1;
+  pctx.beginPath();
+  pctx.moveTo(pad.left, pad.top);
+  pctx.lineTo(pad.left, pad.top + plotHeight);
+  pctx.lineTo(pad.left + plotWidth, pad.top + plotHeight);
+  pctx.lineTo(pad.left + plotWidth, pad.top);
+  pctx.stroke();
+
+  // Min/max guide lines
+  pctx.setLineDash([6, 4]);
+  pctx.strokeStyle = "#4fc3f7";
+  [dMin, dMax].forEach(value => {
+    pctx.beginPath();
+    pctx.moveTo(pad.left, dToPx(value));
+    pctx.lineTo(pad.left + plotWidth, dToPx(value));
+    pctx.stroke();
+  });
+
+  pctx.strokeStyle = "#ffb74d";
+  [rtMin, rtMax].forEach(value => {
+    pctx.beginPath();
+    pctx.moveTo(pad.left, rtToPx(value));
+    pctx.lineTo(pad.left + plotWidth, rtToPx(value));
+    pctx.stroke();
+  });
+  pctx.setLineDash([]);
+
+  // Distance curve
+  const samples = 400;
+  pctx.lineWidth = 2;
+  pctx.strokeStyle = "#4fc3f7";
+  pctx.beginPath();
+  for (let i = 0; i <= samples; i++) {
+    const t = t0 + windowLength * i / samples;
+    const x = xToPx(t);
+    const y = dToPx(distanceAt(t));
+    if (i === 0) pctx.moveTo(x, y);
+    else pctx.lineTo(x, y);
+  }
+  pctx.stroke();
+
+  // Round-trip curve
+  pctx.strokeStyle = "#ffb74d";
+  pctx.beginPath();
+  for (let i = 0; i <= samples; i++) {
+    const t = t0 + windowLength * i / samples;
+    const x = xToPx(t);
+    const y = rtToPx(roundTripAt(t));
+    if (i === 0) pctx.moveTo(x, y);
+    else pctx.lineTo(x, y);
+  }
+  pctx.stroke();
+
+  // Current-time markers
+  pctx.fillStyle = "#4fc3f7";
+  pctx.beginPath();
+  pctx.arc(xToPx(time), dToPx(distanceAt(time)), 4, 0, 2 * Math.PI);
+  pctx.fill();
+
+  pctx.fillStyle = "#ffb74d";
+  pctx.beginPath();
+  pctx.arc(xToPx(time), rtToPx(roundTripAt(time)), 4, 0, 2 * Math.PI);
+  pctx.fill();
+
+  // Plot labels
+  pctx.font = "12px system-ui";
+  pctx.fillStyle = "#4fc3f7";
+  pctx.fillText("AU", 8, pad.top + 12);
+  pctx.fillText(`${dMax.toFixed(2)} (max)`, pad.left + 6, dToPx(dMax) - 4);
+  pctx.fillText(`${dMin.toFixed(2)} (min)`, pad.left + 6, dToPx(dMin) - 4);
+
+  pctx.fillStyle = "#ffb74d";
+  pctx.fillText("s", pad.left + plotWidth + 8, pad.top + 12);
+  pctx.fillText(
+    `${rtMax.toFixed(1)} (max)`,
+    pad.left + plotWidth - 80,
+    rtToPx(rtMax) - 4
+  );
+  pctx.fillText(
+    `${rtMin.toFixed(1)} (min)`,
+    pad.left + plotWidth - 80,
+    rtToPx(rtMin) - 4
+  );
+
+  pctx.fillStyle = "#9aa3b8";
+  pctx.fillText(`${t0.toFixed(0)} s`, pad.left, height - 10);
+  pctx.fillText(`${t1.toFixed(0)} s`, pad.left + plotWidth - 30, height - 10);
+  pctx.fillText("time (s)", pad.left + plotWidth / 2 - 25, height - 10);
+}
+
+// ---------- Animation ----------
+function frame(timestamp) {
+  if (lastTs === null) lastTs = timestamp;
+
+  const dt = Math.min((timestamp - lastTs) / 1000, MAX_FRAME_DT);
+  lastTs = timestamp;
+
+  simT += dt * globalSpeed;
+  currentT = simT;
+
+  messages = messages.filter(message => message.tBack >= currentT);
+
+  drawMap(currentT);
+  drawPlot(currentT);
+
+  const distance = planetDistanceAt(currentT);
+  const roundTrip = signalRoundTrip(currentT);
+
+  readout.innerHTML =
+    `Time: ${currentT.toFixed(1)} s<br>` +
+    `Global speed: ${globalSpeed.toFixed(1)}×<br>` +
+    `Planet speed: ${planetRate.toFixed(1)}×<br>` +
+    `Distance A–B: ${distance.toFixed(3)} AU<br>` +
+    `Signal speed: ${vSig.toFixed(2)} AU/s<br>` +
+    `Signal round trip: ${roundTrip.toFixed(2)} s<br>` +
+    `Messages in flight: ${messages.length}`;
+
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

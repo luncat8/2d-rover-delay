@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Space latency laboratory</title>
+	<link rel="stylesheet" href="style.css">
+</head>
+<body>
+	<div class="app-shell">
+		<header class="topbar">
+			<a class="brand" href="../../index.html"><span class="brand-mark">✳</span><span>ROVER <b>/</b> LABORATORY</span></a>
+			<div class="top-meta"><span class="status-dot"></span> SIMULATION ONLINE <span class="top-divider"></span> EXPERIMENT 01 <span class="top-divider"></span> <span class="muted">SPACE COMMS</span></div>
+		</header>
+		<main>
+			<section class="heading">
+				<div><div class="eyebrow"><span>◈</span> &nbsp; SIGNAL PROPAGATION STUDY <span class="heading-line"></span> 01 / 03</div><h1>Space latency <em>laboratory</em></h1><p>Explore how orbital distance and space weather shape the delay between worlds.</p></div>
+				<div class="heading-side"><span>MODEL STATUS</span><strong><i></i> NOMINAL</strong><small>IDEALIZED CIRCULAR ORBITS</small></div>
+			</section>
+			<div class="workspace">
+				<div class="visual-column">
+					<section class="panel orbital-panel">
+						<div class="panel-heading"><div><span class="section-index">01 / LIVE MODEL</span><h2>Orbital overview</h2></div><div class="panel-tools"><span class="live-pill"><i></i> LIVE</span><span class="corner-icon">⌗</span></div></div>
+						<div class="orbit-wrap"><canvas id="orbitCanvas" aria-label="Animated orbital map showing two planets and signal waves"></canvas><div class="map-note top-left">HELIOCENTRIC VIEW<br><strong>NOT TO SCALE</strong></div><div class="map-note top-right">SIM TIME<br><strong id="simTime">00:00.0</strong></div><div class="map-legend"><span><i class="legend-dot inner"></i> INNER PLANET</span><span><i class="legend-dot outer"></i> OUTER PLANET</span><span><i class="legend-dot star"></i> HOST STAR</span></div><div class="map-scale">+ &nbsp; ORBITAL PLANE</div></div>
+						<div class="metrics"><div><span>PLANET DISTANCE <b>↗</b></span><strong id="distanceMetric">—</strong><small> orbital units</small></div><div><span>DISTANCE DELAY <b>↗</b></span><strong id="baseMetric">—</strong><small> sec round trip</small></div><div><span>TOTAL DELAY <b>↗</b></span><strong id="totalMetric">—</strong><small> sec round trip</small></div><button id="sendButton" class="send-button"><span>↗</span> SEND MESSAGE</button></div>
+						<div class="signal-status"><span class="status-dot"></span><span id="signalStatus">CHANNEL READY <b> / </b> SEND A SIGNAL TO VISUALIZE ITS JOURNEY</span></div>
+					</section>
+					<section class="panel chart-panel"><div class="panel-heading"><div><span class="section-index">02 / FORECAST</span><h2>Distance & delay over time</h2></div><span class="chart-caption">NEXT 120 SIM SECONDS</span></div><div class="chart-legend"><span><i class="line-key distance-key"></i> DISTANCE <small>units</small></span><span><i class="line-key base-key"></i> DISTANCE DELAY <small>sec</small></span><span><i class="line-key total-key"></i> TOTAL DELAY <small>sec</small></span></div><div class="chart-wrap"><canvas id="chartCanvas" aria-label="Forecast of planet distance, distance-based delay, and total delay"></canvas></div><div class="chart-footer"><span>NOW</span><span>FORECAST TIME →</span><span>+120 S</span></div></section>
+				</div>
+				<aside class="control-column">
+					<div class="controls-header"><div><span class="section-index">CONFIGURATION</span><h2>Model parameters</h2></div><span class="control-glyph">⚙</span></div>
+					<section class="control-section"><div class="control-title"><span><b>01</b> ORBITAL SYSTEM</span><span>−</span></div><p>Set orbit radii, the outer planet's orbital period and clear-weather signal speed. Period only affects animation.</p><div id="orbitControls"></div><div class="formula-box"><div><span>OUTER PERIOD</span><strong id="outerPeriodValue">—</strong></div><div><span>INNER PERIOD</span><strong id="innerPeriodValue">—</strong></div><div class="formula">inner = outer × (r_in / r_out)^1.5</div></div></section>
+					<section class="control-section"><div class="control-title"><span><b>02</b> SIGNAL BALANCE</span><span>−</span></div><p>Calibrate the closest and farthest possible delays. Does not change planet periods.</p><div id="balanceControls"></div><div class="formula-box"><div><span>DISTANCE FACTOR</span><strong id="factorValue">—</strong></div><div><span>CALIBRATED MAX</span><strong id="maxValue">—</strong></div><div class="formula">round trip = distance × factor × weather</div></div></section>
+					<section class="control-section playback-section"><div class="control-title"><span><b>03</b> PLAYBACK</span><span>−</span></div><div id="playbackControls"></div><div class="action-row"><button id="pauseButton" class="secondary-button">Ⅱ &nbsp; PAUSE</button><button id="copyButton" class="secondary-button">⧉ &nbsp; COPY SETTINGS</button></div><div id="copyStatus" class="copy-status" aria-live="polite">Settings copied as JavaScript.</div></section>
+					<div class="control-footer"><span>◈</span> A PARAMETER STUDY FOR<br><strong>INTERPLANETARY COMMUNICATION</strong></div>
+				</aside>
+			</div>
+			<footer><span>ROVER LABORATORY &nbsp; / &nbsp; SPACE LATENCY PROTOTYPE</span><span>BUILT FOR EXPLORATION <b>✳</b></span></footer>
+		</main>
+	</div>
+	<script src="model.js"></script><script src="controls.js"></script><script src="visuals.js"></script><script src="main.js"></script>
+</body>
+</html>
