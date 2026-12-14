@@ -121,6 +121,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   // Keep latest props in refs so 60fps canvas loop doesn't tear down on prop change
   const layerRef = useRef(layer);
   layerRef.current = layer;
+  // The render loop is mounted once, so mode must be read through a ref like the other render inputs
+  const clickModeRef = useRef(clickMode);
+  clickModeRef.current = clickMode;
   const overlaysRef = useRef(overlays);
   overlaysRef.current = overlays;
   const viewRef = useRef(view);
@@ -590,7 +593,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           }
 
           // 8c. Route net (graph / bridge modes): edges are the confirmed / planned links, nodes the junctions
-          if (clickMode === 'graph' || clickMode === 'bridge') {
+          if (clickModeRef.current === 'graph' || clickModeRef.current === 'bridge') {
             const g = sim.graph;
             ctx.save();
             for (const id of g.edgeIdList()) {
@@ -628,7 +631,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               ctx.stroke();
             }
             // Bridge preview: dashed line from the picked node to the pointer
-            if (clickMode === 'bridge' && sim.bridgePendingNodeId !== null) {
+            if (clickModeRef.current === 'bridge' && sim.bridgePendingNodeId !== null) {
               const from = sim.graph.getOrThrowNode(sim.bridgePendingNodeId);
               const cur = bridgeCursorRef.current;
               ctx.beginPath();
@@ -646,7 +649,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             }
 
             // Insert preview: a ghost junction on the edge under the pointer
-            const prev = clickMode === 'graph' ? graphInsertPreviewRef.current : null;
+            const prev = clickModeRef.current === 'graph' ? graphInsertPreviewRef.current : null;
             if (prev) {
               const px = prev.x * scale;
               const py = prev.y * scale;
@@ -675,7 +678,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             ctx.save();
             // Line from Predicted @ Arrival -> WP1 -> WP2 -> ...
             ctx.strokeStyle =
-              clickMode === 'graph' ? 'rgba(94, 234, 212, 0.9)' : 'rgba(251, 191, 36, 0.85)';
+              clickModeRef.current === 'graph'
+                ? 'rgba(94, 234, 212, 0.9)'
+                : 'rgba(251, 191, 36, 0.85)';
             ctx.lineWidth = 1.75;
             ctx.setLineDash([6, 4]);
             ctx.beginPath();
@@ -713,7 +718,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               ctx.stroke();
 
               // Waypoint number label (graph mode draws the net's own node markers instead)
-              if (clickMode !== 'graph') {
+              if (clickModeRef.current !== 'graph') {
                 ctx.font = '600 9px "JetBrains Mono", monospace';
                 ctx.fillStyle = '#fef3c7';
                 ctx.fillText(`W${idx + 1}`, wx + 8, wy - 5);
@@ -826,9 +831,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             ctx.fillText(txt, bx + 15, by + 14);
           } else if (sim.plannedWaypoints.length === 0 && rpt.route.length === 0) {
             const txt =
-              clickMode === 'graph'
+              clickModeRef.current === 'graph'
                 ? 'STANDBY • GRAPH CLICK ROUTES VIA NET'
-                : clickMode === 'bridge'
+                : clickModeRef.current === 'bridge'
                   ? 'BRIDGE • CLICK TWO NODES TO JOIN THEM'
                   : 'STANDBY • CLICK MAP TO SEND ROUTE';
             const tw = ctx.measureText(txt).width + 14;

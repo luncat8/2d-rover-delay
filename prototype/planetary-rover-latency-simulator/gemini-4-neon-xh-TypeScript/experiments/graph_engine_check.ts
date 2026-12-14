@@ -280,5 +280,49 @@ gb2.graphBridgeClick(hq.x, hq.y);
 gb2.graphClick(hq.x, hq.y);
 check('bridge_graph_click_cancels', gb2.bridgePendingNodeId === null);
 
+// --- Earth's plan must mirror the transmitted graph task (the map draws it and pruning matches ids) ---
+const gp = new MissionSimulation(4207);
+gp.simSpeed = 1;
+gp.targetMaxSpeed = 1.0;
+gp.graphClick(hq.x + 150, hq.y + 120);
+check('plan_mirrors_task', JSON.stringify(gp.plannedWaypoints) === JSON.stringify(gp.graphTask));
+check('plan_ids_match_task', gp.plannedWaypoints.every((w, i) => w.id === gp.graphTask![i].id));
+const gp2 = new MissionSimulation(4207);
+gp2.simSpeed = 1;
+gp2.targetMaxSpeed = 1.0;
+gp2.graphClick(hq.x + 150, hq.y + 120);
+gp2.graphClick(hq.x - 140, hq.y + 90);
+check('plan_replaced_on_new_task', JSON.stringify(gp2.plannedWaypoints) === JSON.stringify(gp2.graphTask));
+
+// --- deleting an off-route node re-plans (silently when the route is unchanged) ---
+const gd = new MissionSimulation(4207);
+gd.simSpeed = 1;
+gd.targetMaxSpeed = 1.0;
+gd.graphClick(hq.x + 150, hq.y + 120);
+const offId = gd.graph.addNode(hq.x - 200, hq.y - 200);
+gd.graph.addEdge(gd.graph.hqNodeId, offId);
+const delNode = gd.graph.getOrThrowNode(offId);
+const cmdsBeforeDel = gd.commandHistory.length;
+gd.graphRemoveNearestNode(delNode.x, delNode.y);
+check('delete_offroute_silent', gd.commandHistory.length === cmdsBeforeDel);
+check('delete_offroute_replanned', JSON.stringify(gd.plannedWaypoints) === JSON.stringify(gd.graphTask));
+
+// --- deleting the destination keeps the transmitted task and warns ---
+const gd2 = new MissionSimulation(4207);
+gd2.simSpeed = 1;
+gd2.targetMaxSpeed = 1.0;
+gd2.graphClick(hq.x + 150, hq.y + 120);
+const destD = gd2.graphDestNodeId!;
+const dnD = gd2.graph.getOrThrowNode(destD);
+const taskBeforeDel = JSON.stringify(gd2.graphTask);
+const plannedBeforeDel = JSON.stringify(gd2.plannedWaypoints);
+const cmdsBeforeDel2 = gd2.commandHistory.length;
+gd2.graphRemoveNearestNode(dnD.x, dnD.y);
+check('delete_dest_keeps_task', JSON.stringify(gd2.graphTask) === taskBeforeDel);
+check('delete_dest_keeps_plan', JSON.stringify(gd2.plannedWaypoints) === plannedBeforeDel);
+check('delete_dest_silent', gd2.commandHistory.length === cmdsBeforeDel2);
+check('delete_dest_warns', gd2.commsLog.some((ev) => ev.kind === 'WARN' && ev.message.includes('destination node')));
+check('delete_dest_clears_id', gd2.graphDestNodeId === null);
+
 console.log(`graph_engine_pass=${failures === 0}`);
 if (failures > 0) process.exit(1);

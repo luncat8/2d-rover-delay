@@ -818,6 +818,7 @@ export class MissionSimulation {
       return;
     }
     this.graphTask = payload;
+    this.plannedWaypoints = payload;
     this.transmitRouteCommand('GRAPH edit: route updated', payload);
   }
 
@@ -835,9 +836,18 @@ export class MissionSimulation {
     const id = this.graphNodeAt(x, y);
     if (id === null) return;
     const n = this.graph.getOrThrowNode(id);
+    const wasDestination = this.graphDestNodeId === id;
     this.graph.removeNode(id);
-    if (this.graphDestNodeId === id) this.graphDestNodeId = null;
+    if (wasDestination) {
+      this.graphDestNodeId = null;
+      this.addEvent(
+        'WARN',
+        `GRAPH edit: destination node (${Math.round(n.x)}, ${Math.round(n.y)}) removed; the transmitted task is unchanged.`
+      );
+      return;
+    }
     this.addEvent('CMD', `GRAPH edit: removed node (${Math.round(n.x)}, ${Math.round(n.y)}).`);
+    this.recompileGraphTask();
   }
 
   /** Graph RETURN: replace the task and navigate the predicted start to HQ through the net. */
@@ -903,6 +913,9 @@ export class MissionSimulation {
       return;
     }
     this.graphTask = payload;
+    // Earth's plan mirrors the transmitted task (as append/direct do) so the map draws the route and
+    // solved-point pruning can match ids
+    this.plannedWaypoints = payload;
     this.transmitRouteCommand(label, payload);
   }
 
