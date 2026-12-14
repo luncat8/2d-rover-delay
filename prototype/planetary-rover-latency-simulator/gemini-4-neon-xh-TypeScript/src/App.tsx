@@ -1,3 +1,6 @@
+// owns: application snapshots, simulation controls and panel composition
+// edit for: top-level wiring and live UI refresh
+
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Calendar, Radio } from 'lucide-react';
 import { CommsLogPanel } from './components/CommsLogPanel';
@@ -7,12 +10,15 @@ import { TelemetryPanel } from './components/TelemetryPanel';
 import { TerrainRfProfile } from './components/TerrainRfProfile';
 import { TopBar } from './components/TopBar';
 import { MissionSimulation } from './sim/engine';
+import type { MessengerDroneMission } from './sim/messengerDrone';
 import { getSolTimeInfo, SolTimeInfo } from './sim/solar';
 import {
   CommandPacket,
   CommsEvent,
   MapLayer,
   MapOverlays,
+  RadioChannel,
+  RadioMode,
   RoverState,
   RoverViewToggles,
   TerrainProbe,
@@ -33,7 +39,18 @@ interface UiSnapshot {
   arrivalTime: number;
   uplinkQueue: CommandPacket[];
   downlinkCount: number;
-  droppedCount: number;
+  directMissCount: number;
+  droneMission: MessengerDroneMission | null;
+  droneBufferCount: number;
+  droneBufferOverflowCount: number;
+  directLinkUp: boolean;
+  directOutageRealSec: number;
+  channelMode: RadioMode;
+  lastActiveChannel: RadioChannel;
+  spacePlanetRttSec: number;
+  spaceWeatherFactor: number;
+  spaceRttSec: number;
+  spaceLinkUp: boolean;
   staleCount: number;
   events: CommsEvent[];
   measuredCells: number;
@@ -45,6 +62,7 @@ function captureSnapshot(sim: MissionSimulation): UiSnapshot {
     sim.map.measuredCells > 0
       ? sim.map.measuredDeltaSum / sim.map.measuredCells
       : 0;
+  const space = sim.currentSpaceRadioConditions;
   return {
     simTime: sim.simTime,
     solInfo: getSolTimeInfo(sim.simTime),
@@ -60,7 +78,18 @@ function captureSnapshot(sim: MissionSimulation): UiSnapshot {
     arrivalTime: sim.prediction.arrivalTime,
     uplinkQueue: [...sim.uplinkQueue],
     downlinkCount: sim.downlinkQueue.length,
-    droppedCount: sim.droppedTelemetryCount,
+    directMissCount: sim.directMissedTelemetryCount,
+    droneMission: sim.messengerDrone.mission,
+    droneBufferCount: sim.messengerDrone.telemetryBuffer.length,
+    droneBufferOverflowCount: sim.messengerDrone.bufferOverflowCount,
+    directLinkUp: sim.trueRover.radioLinkOk,
+    directOutageRealSec: sim.messengerDrone.directOutageRealSec,
+    channelMode: sim.channelMode,
+    lastActiveChannel: sim.lastActiveChannel,
+    spacePlanetRttSec: space.planetRttSec,
+    spaceWeatherFactor: space.weatherFactor,
+    spaceRttSec: space.totalRttSec,
+    spaceLinkUp: space.available,
     staleCount: sim.staleTelemetryCount,
     events: [...sim.commsLog],
     measuredCells: sim.map.measuredCells,
@@ -176,6 +205,21 @@ export function App() {
     setSnap(captureSnapshot(sim));
   }, [typedSimRef, clickMode]);
 
+  const handleLaunchDrone = useCallback(() => {
+    const sim = typedSimRef.current;
+    sim.launchMessengerDrone();
+    setSnap(captureSnapshot(sim));
+  }, [typedSimRef]);
+
+  const handleChangeChannelMode = useCallback(
+    (mode: RadioMode) => {
+      const sim = typedSimRef.current;
+      sim.setChannelMode(mode);
+      setSnap(captureSnapshot(sim));
+    },
+    [typedSimRef]
+  );
+
   const handleChangeTargetMaxSpeed = useCallback(
     (speed: number) => {
       setTargetMaxSpeed(speed);
@@ -220,7 +264,7 @@ export function App() {
         owltSec={snap.owltSec}
         rttTrend={snap.rttTrend}
         inFlightCount={snap.uplinkQueue.length}
-        radioLinkOk={snap.reported.radioLinkOk}
+        radioLinkOk={snap.directLinkUp}
         simSpeed={simSpeed}
         paused={paused}
         onTogglePause={handleTogglePause}
@@ -309,6 +353,11 @@ export function App() {
                 reportedSimTime={snap.reported.simTime}
                 arrivalSimTime={snap.arrivalTime}
                 rttNowSec={snap.rttSec}
+                spacePlanetRttSec={snap.spacePlanetRttSec}
+                spaceWeatherFactor={snap.spaceWeatherFactor}
+                spaceRttSec={snap.spaceRttSec}
+                spaceLinkUp={snap.spaceLinkUp}
+                spaceActive={snap.channelMode === 'SPACE' || snap.lastActiveChannel === 'SPACE'}
               />
             ) : (
               <CommsLogPanel
@@ -320,7 +369,19 @@ export function App() {
                 linkDistPx={snap.linkDistPx}
                 uplinkQueue={snap.uplinkQueue}
                 downlinkCount={snap.downlinkCount}
-                droppedCount={snap.droppedCount}
+                directMissCount={snap.directMissCount}
+                droneMission={snap.droneMission}
+                droneBufferCount={snap.droneBufferCount}
+                droneBufferOverflowCount={snap.droneBufferOverflowCount}
+                directLinkUp={snap.directLinkUp}
+                directOutageRealSec={snap.directOutageRealSec}
+                channelMode={snap.channelMode}
+                lastActiveChannel={snap.lastActiveChannel}
+                spaceLinkUp={snap.spaceLinkUp}
+                spaceWeatherFactor={snap.spaceWeatherFactor}
+                spaceRttSec={snap.spaceRttSec}
+                onChangeChannelMode={handleChangeChannelMode}
+                onLaunchDrone={handleLaunchDrone}
                 staleCount={snap.staleCount}
                 events={snap.events}
               />

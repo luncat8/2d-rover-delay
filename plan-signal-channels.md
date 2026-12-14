@@ -15,10 +15,10 @@ distance `d` from the HQ tower:
 - distance: `MAP_DIAG = 512 * sqrt(2)` px; a message crossing the whole map costs 2 s in clear
   conditions. Geometry is frozen at send time — one straight-path calculation per message, no mid-flight
   re-simulation (draft open question, deferred to settings).
-- weather: `getWeatherFactor(simTime)` in `solar.ts` — exponential map of the existing per-Sol dust
-  opacity `τ ∈ [0.04, 0.42]` onto `[1, 50]`: `50 ** ((τ - 0.04) / 0.38)`. Anchors: τ=0.04 → 1× (clear,
-  rare), τ=0.17 → 4× (average, LIGHT_HAZE boundary), τ≈0.30 → 20× (bad, DUST_VEIL), τ=0.42 → 50× (max,
-  rare). Constant within a Sol, so the light calendar can forecast it per Sol.
+- weather: `getWeatherFactor(simTime)` in `solar.ts` — exponential map of the current per-Sol dust
+  opacity, clamped to `τ ∈ [0.04, 0.30]`: `exp(((τ - 0.04) / 0.26) * ln(50))`. Anchors in
+  `radio_model_check.ts`: τ=0.04 → 1× (clear), τ=0.14 → ~4.5× (average), τ=0.24 → ~20× (bad), and
+  τ≥0.30 → 50× (dust cap). Constant within a Sol, so the light calendar can forecast it per Sol.
 - obstacle: relief-only loss read back from the baked predicted RF map:
   `reliefDb = max(0, (RF_TX_BASE_DBM - fspl(d)) - predictedDbm(rover))` with the same
   `fspl(d) = 20*log10(1 + 0.32*d)` curve the map was baked with. `obstacle = 2 ** (reliefDb / 12dB)` —
@@ -27,9 +27,10 @@ distance `d` from the HQ tower:
   `RF_BLACKOUT_THRESHOLD_DBM` the link is down and the message is held (effective delay = ∞).
 - RTT = 2 × owlt (symmetric medium). weather × obstacle can push a one-way delay into minutes in the
   rare worst case — intended ("up to infinity").
-- Hold rule: an uplink command transmitted while the link is down gets `arriveAt = Infinity`; when the
-  link comes back the engine re-stamps `arriveAt = now + owlt(current geometry)` before delivery. Downlink
-  is never emitted while the link is down (unchanged: counted as LOS drop).
+- Hold rule: a packet without its requested channel gets `arriveAt = Infinity`; when that channel opens,
+  the engine stamps `arriveAt = now + owlt(current geometry)` before delivery. Direct downlink is never
+  sent over a failed direct link; heartbeat reports remain in the bounded channel buffer for drone flight
+  or later release. Direct-miss telemetry remains counted for the operator.
 - Ownership: new `sim/radio.ts` composes the delay (distance × weather × obstacle) so the later channels
   land in the same file; `solar.ts` owns dust → weather; `terrain.ts` exports `getReliefLossDb(x, y)`.
 - `getRoundTripDelay` / `getOneWayDelay` / `getRttTrend` drift functions are deleted (no dead code).
@@ -67,7 +68,8 @@ Draft: animate HQ→rover, rover→HQ, and rover reports at ~1/4 s to show the l
     position (moved out of the MapViewport LOS pass as a pure move first, no behavior change);
   - downlink: sky dot per in-flight `downlinkQueue` packet interpolated `emittedAt → arriveAt` along
     packet position → base, alpha fading with age;
-  - held packets render parked at the base station, dim.
+  - held packets render parked at the base station, dim. DIRECT is amber, SPACE violet, DRONE green,
+    and HOLD slate; drone missions use a distinct flight marker rather than a radio-wave dot.
 - Minimum visual presence: every crossing lives at least 1.0 s of real screen time (× simSpeed when the
   clock runs faster), because a low-latency flight at high zoom would otherwise flash by within a single
   frame. One pulse per crossing — held commands restamp in place, never re-spawn — and packets parked
@@ -79,28 +81,39 @@ Draft: animate HQ→rover, rover→HQ, and rover reports at ~1/4 s to show the l
 - Availability: direct link down AND weather factor ≤ 4× (good weather). Flight time is
   distance-proportional: `50s * d / MAP_DIAG` one way (full map span = 50 s ≈ 14.5 px/s, comfortably
   faster than the rover).
-- One drone mission = round trip: out with every pending uplink command (batched at launch), back with
-  the telemetry buffered while the link was down (bounded buffer, oldest dropped).
-- AUTO launches when the link has been down ≥ 3 s, weather good, drone idle. Manual DRONE mode launches
-  on demand and refuses with a WARN log when weather is bad.
+- One drone mission = round trip: out with every eligible held AUTO/DRONE uplink command batched at
+  launch, back with the AUTO/DRONE telemetry buffered by pickup time (24 reports, oldest dropped).
+  Forced DIRECT/SPACE packets are not silently converted to drone traffic. Reports arriving after pickup
+  remain buffered for the next mission or for their requested channel to recover.
+- AUTO waits until the direct outage has lasted ≥ 3 real seconds, weather is good and the drone is idle.
+  Manual DRONE mode dispatches immediately when available; manual dispatch refuses and logs a WARN when
+  direct is up, weather is bad, the drone is busy, or there is no eligible payload.
 - Animation: a drone marker and flight path in `radioWaves.ts`, visually distinct from radio dots.
 
 ## 0.7 space radio channel
 
-- Planet-planet round trip per `prototype/space-latency/conclusion.md`: `roundTripAt(t)` with
-  `signalSpeed = 0.4 AU/s`, orbits rA = 1 AU, rB = 3 AU → separation 2..4 AU → RTT 10..20 s (draft
-  minimum 10 s). Planets are not drawn — accepted simplification for this game mode (conclusion.md).
-- Space weather factor: deterministic bands over slow sines — mostly 1×, up to 5×, blackout rare
-  (~2% of time) — applied multiplicatively to the planet-planet RTT.
-- Plot per conclusion.md: one canvas, two series (planet-planet RTT, total RTT with space weather),
-  switched by buttons; the active transmission type highlights its series.
+- Planet-planet round trip per `prototype/space-latency/conclusion.md`: `roundTripAt(t)` uses rA = 1 AU,
+  rB = 3 AU, outer period = 60 s, inner period = `60 * (1/3)^1.5` s and `signalSpeed = 0.4 AU/s`.
+  Separation 2..4 AU gives RTT 10..20 s; each packet freezes the weathered RTT at send time. Planets
+  are not drawn — accepted simplification for this game mode (conclusion.md).
+- Space weather uses a deterministic blend of slow sines, remapped to 1..5× by an eighth-power curve.
+  The top ~7% of the weather index is a no-signal blackout (~2% of simulated time); total RTT is
+  `Infinity` while blacked out, otherwise `planetRtt * weatherFactor`.
+- Plot per conclusion.md: one shared chart samples the 10..20 s planet-only RTT and the weathered
+  total RTT (0..100 s; blackout gaps). Buttons focus either series; when SPACE is the selected/most
+  recent active channel, the weathered series is highlighted.
 
 ## 0.8 channel selection
 
-- Modes AUTO / DIRECT / DRONE / SPACE as buttons in the comms panel. AUTO resolves per message:
-  direct up → DIRECT; else weather good → DRONE; else space link up → SPACE; else HOLD until any
-  channel opens. Manual modes force a channel; an unavailable channel holds the message with a WARN log.
-- Every packet records its channel: animation colours by channel, log lines name it.
+- Modes AUTO / DIRECT / DRONE / SPACE are buttons in the comms panel. The selected mode is captured
+  on each new uplink command and downlink report; changing the selector never rewrites an in-flight packet.
+- AUTO resolves per packet: direct up → DIRECT; otherwise good local weather waits for the 3 s AUTO
+  drone fallback (held during an active mission); otherwise an available space link → SPACE; if all
+  applicable channels are unavailable, HOLD until that requested path opens. Manual modes force their
+  channel; an unavailable forced channel holds the packet and logs one WARN for that outage.
+- Packet `channel` records the actual leg (`DIRECT`, `DRONE`, `SPACE`, `HOLD`) and `requestedMode`
+  preserves the mode that should release a held packet. Animations use channel colours, queue rows and
+  command logs name the actual channel, and space transmissions use half of the weathered RTT.
 
 ## not in this plan
 
@@ -112,17 +125,23 @@ Draft: animate HQ→rover, rover→HQ, and rover reports at ~1/4 s to show the l
 ## validation
 
 - L0: `npx tsc --noEmit` after each edit batch.
-- L1: `npx tsx experiments/route_skip_check.ts` (engine touched), `npx tsx experiments/radio_model_check.ts`
-  (weather anchors τ=0.04→1×, τ=0.17→4×, τ=0.42→50×; obstacle 0 dB→1×, 13 dB→~2.2×; full-span distance →
-  2 s), `npx tsx experiments/packet_order_check.ts` (inverted arrivals never regress
-  `lastReported.simTime`; stale command arrival never re-loads an old route).
+- L1: `npx tsx experiments/route_skip_check.ts`, `radio_model_check.ts` (direct weather/obstacle/distance
+  anchors), `packet_order_check.ts` (inverted arrivals never regress state), `drone_check.ts` (buffer,
+  dispatch and round trip), `space_radio_check.ts` (10..20 s orbit RTT, 1..5× weather, ~2% blackout),
+  and `channel_selection_check.ts` (forced/AUTO selection, HOLD and recovery).
 - L2 at plan completion: `npm run build`.
 - Manual pass list:
   - RTT pill and comms gauge show a direct-link value: single-digit seconds near the tower in clear
     weather, tens of seconds in dust, growing behind ridges (WX/OBS readouts move).
-  - Click a distant waypoint: amber uplink dot travels base → rover; sky downlink dots stream back
-    continuously while the link is up; queue ETA counts down, shows HOLD while the link is down and
-    resumes when it returns.
+  - Click a distant waypoint: DIRECT amber, SPACE violet, and DRONE green transmission markers match
+    the channel in the queue and log; telemetry uses the same channel colour. Unavailable forced modes
+    show HOLD/WARN and release over that same channel when it returns.
+  - Switch AUTO / DIRECT / DRONE / SPACE: AUTO follows direct → drone after 3 s in good dust weather →
+    space; forced modes do not silently fall back. Direct recovery flushes held direct reports.
+  - Launch a drone manually and verify its outbound/return path, batched command arrival, buffered report
+    return and one-oldest-drop behavior at capacity.
+  - Space chart: focus PLANET-PLANET vs WITH SPACE WEATHER on the same plot; SPACE mode highlights the
+    weathered series, 10..20 s baseline varies with orbit, and blackout appears as a gap/NO SIGNAL.
   - Drag a waypoint mid-flight: the newest command wins; a stale late arrival logs RX_DISCARD and never
     reverts the route.
   - Light chart RTT line and per-Sol calendar cards equal current geometry × that Sol's weather; legend

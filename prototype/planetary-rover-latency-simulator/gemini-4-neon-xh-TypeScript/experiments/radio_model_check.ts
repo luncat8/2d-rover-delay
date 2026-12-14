@@ -2,7 +2,11 @@
 // edit for: weather / obstacle / distance anchor expectations
 
 import { getWeatherFactor, weatherFactorFromDust } from '../src/sim/solar';
-import { getDirectOwltSec, getObstacleFactor } from '../src/sim/radio';
+import {
+  getDirectOwltSec,
+  getMessengerDroneOneWaySec,
+  getObstacleFactor,
+} from '../src/sim/radio';
 
 const approx = (a: number, b: number, eps = 0.05): boolean => Math.abs(a - b) <= eps;
 
@@ -21,6 +25,8 @@ const obsHill = getObstacleFactor(13.4);
 const diag = 512 * Math.SQRT2;
 const owltFullClear = getDirectOwltSec(diag, 1, 0);
 const owltHalfAvg = getDirectOwltSec(diag / 2, wxAvg, 0);
+const droneFull = getMessengerDroneOneWaySec(diag);
+const droneHalf = getMessengerDroneOneWaySec(diag / 2);
 
 // weather stays in [1, 50] across 500 Sols; clear stays the exception, max stays rare
 let wxMin = Infinity;
@@ -49,6 +55,8 @@ const pass =
 	obsHill < 2.4 &&
 	approx(owltFullClear, 2, 0.01) &&
 	approx(owltHalfAvg, 4.5, 0.3) &&
+	approx(droneFull, 50, 0.01) &&
+	approx(droneHalf, 25, 0.01) &&
 	wxMin >= 1 &&
 	wxMaxSeen <= 50 &&
 	wxMaxSeen >= 49 &&
@@ -60,6 +68,7 @@ console.log(
 		`wx_max=${wxMax.toFixed(2)} wx_year_min=${wxMin.toFixed(2)} wx_year_max=${wxMaxSeen.toFixed(2)} ` +
 		`wx_clear_share=${clearShare.toFixed(3)} wx_max_share=${maxShare.toFixed(3)} ` +
 		`obs_0db=${obsClear.toFixed(2)} obs_13db=${obsHill.toFixed(2)} ` +
-		`owlt_full_clear=${owltFullClear.toFixed(2)}s owlt_half_avg=${owltHalfAvg.toFixed(2)}s pass=${pass}`
+		`owlt_full_clear=${owltFullClear.toFixed(2)}s owlt_half_avg=${owltHalfAvg.toFixed(2)}s ` +
+		`drone_full=${droneFull.toFixed(2)}s drone_half=${droneHalf.toFixed(2)}s pass=${pass}`
 );
 if (!pass) process.exit(1);

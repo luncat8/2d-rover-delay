@@ -1,3 +1,6 @@
+// owns: light-calendar forecasts and latency charting
+// edit for: direct/space RTT series and per-Sol light display
+
 import React, { useMemo, useState } from 'react';
 import { Calendar, Sun, CloudFog } from 'lucide-react';
 import {
@@ -7,6 +10,7 @@ import {
   sampleSolLightCurve,
   SOL_DURATION_SEC,
 } from '../sim/solar';
+import { sampleSpaceRadioSeries } from '../sim/radio';
 
 interface LightCalendarPanelProps {
   simTime: number;
@@ -14,6 +18,11 @@ interface LightCalendarPanelProps {
   arrivalSimTime: number;
   /** Current direct-link RTT; forecasts split it into geometry (frozen) × per-Sol weather */
   rttNowSec: number;
+  spacePlanetRttSec: number;
+  spaceWeatherFactor: number;
+  spaceRttSec: number;
+  spaceLinkUp: boolean;
+  spaceActive: boolean;
 }
 
 export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
@@ -21,6 +30,11 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
   reportedSimTime,
   arrivalSimTime,
   rttNowSec,
+  spacePlanetRttSec,
+  spaceWeatherFactor,
+  spaceRttSec,
+  spaceLinkUp,
+  spaceActive,
 }) => {
   const currentSolInfo = getSolTimeInfo(simTime);
   const [selectedSol, setSelectedSol] = useState<number | null>(null);
@@ -38,6 +52,42 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
     () => sampleSolLightCurve(activeSol, 72, baseRttSec),
     [activeSol, baseRttSec]
   );
+  const [spaceSeriesFocus, setSpaceSeriesFocus] = useState<'PLANET' | 'WEATHERED'>('PLANET');
+  const spaceWindowStart = Math.max(0, simTime - 120);
+  const spaceWindowEnd = simTime + 120;
+  const spaceSeries = useMemo(
+    () => sampleSpaceRadioSeries(spaceWindowStart, spaceWindowEnd, 120),
+    [spaceWindowStart, spaceWindowEnd]
+  );
+  const spaceW = 340;
+  const spaceH = 110;
+  const spacePadL = 26;
+  const spacePadR = 31;
+  const spacePadT = 10;
+  const spacePadB = 18;
+  const spacePlotW = spaceW - spacePadL - spacePadR;
+  const spacePlotH = spaceH - spacePadT - spacePadB;
+  const xOfSpaceTime = (time: number) =>
+    spacePadL + ((time - spaceWindowStart) / (spaceWindowEnd - spaceWindowStart)) * spacePlotW;
+  const yOfSpaceRtt = (rtt: number) =>
+    spacePadT + spacePlotH * (1 - Math.max(0, Math.min(1, rtt / 100)));
+  const spacePath = (key: 'planetRttSec' | 'weatheredRttSec') => {
+    let path = '';
+    let drawing = false;
+    for (const point of spaceSeries) {
+      const value = point[key];
+      if (!Number.isFinite(value)) {
+        drawing = false;
+        continue;
+      }
+      path += `${drawing ? 'L' : 'M'}${xOfSpaceTime(point.timeSec).toFixed(1)},${yOfSpaceRtt(value).toFixed(1)} `;
+      drawing = true;
+    }
+    return path.trim();
+  };
+  const planetRttPath = spacePath('planetRttSec');
+  const weatheredRttPath = spacePath('weatheredRttSec');
+  const nowSpaceX = xOfSpaceTime(simTime);
 
   // SVG chart geometry
   const W = 340;
@@ -75,9 +125,76 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
   const rptX = markerX(reportedSimTime);
   const nowX = markerX(simTime);
   const arrX = markerX(arrivalSimTime);
+  const planetOpacity = spaceSeriesFocus === 'PLANET' ? 1 : spaceActive ? 0.45 : 0.3;
+  const weatherOpacity = spaceActive || spaceSeriesFocus === 'WEATHERED' ? 1 : 0.3;
+  const planetFocused = spaceSeriesFocus === 'PLANET';
+  const weatherFocused = spaceSeriesFocus === 'WEATHERED';
+  const weatherHighlighted = spaceActive || weatherFocused;
 
   return (
     <div className="flex flex-col gap-2.5">
+      {/* Planet-planet propagation and space-weather RTT share one selectable chart. */}
+      <div className="rounded-lg border border-violet-900/60 bg-[#0B101A] p-2.5">
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <div className="text-xs font-semibold tracking-wide text-slate-200">SPACE RADIO RTT</div>
+          <span className={`font-mono text-[10px] tabular-nums ${spaceLinkUp ? 'text-violet-300' : 'text-rose-400'}`}>
+            {spaceLinkUp ? `${spaceRttSec.toFixed(1)}s · WX ×${spaceWeatherFactor.toFixed(1)}` : `NO SIGNAL · WX ×${spaceWeatherFactor.toFixed(1)}`}
+          </span>
+        </div>
+        <div className="mb-1.5 flex gap-1 font-mono text-[9px]">
+          <button
+            type="button"
+            aria-pressed={planetFocused}
+            onClick={() => setSpaceSeriesFocus('PLANET')}
+            className={`rounded border px-1.5 py-1 ${
+              planetFocused
+                ? 'border-sky-400/60 bg-sky-500/15 text-sky-200'
+                : 'border-slate-800 text-slate-500 hover:text-slate-200'
+            }`}
+          >
+            PLANET-PLANET
+          </button>
+          <button
+            type="button"
+            aria-pressed={weatherFocused}
+            onClick={() => setSpaceSeriesFocus('WEATHERED')}
+            className={`rounded border px-1.5 py-1 ${
+              weatherHighlighted
+                ? 'border-violet-400/60 bg-violet-500/15 text-violet-200'
+                : 'border-slate-800 text-slate-500 hover:text-slate-200'
+            }`}
+          >
+            WITH SPACE WEATHER{spaceActive ? ' · ACTIVE' : ''}
+          </button>
+        </div>
+        <svg viewBox={`0 0 ${spaceW} ${spaceH}`} className="h-[112px] w-full rounded bg-[#070B12] ring-1 ring-slate-800/80">
+          {[0, 50, 100].map((rtt) => (
+            <g key={rtt}>
+              <line
+                x1={spacePadL}
+                x2={spacePadL + spacePlotW}
+                y1={yOfSpaceRtt(rtt)}
+                y2={yOfSpaceRtt(rtt)}
+                stroke="rgba(148,163,184,0.14)"
+              />
+              <text x={spacePadL - 4} y={yOfSpaceRtt(rtt) + 3} textAnchor="end" fill="#64748b" fontSize="8">
+                {rtt}s
+              </text>
+            </g>
+          ))}
+          <path d={planetRttPath} fill="none" stroke="#38bdf8" strokeWidth={planetFocused ? 2 : 1.1} opacity={planetOpacity} />
+          <path d={weatheredRttPath} fill="none" stroke="#c084fc" strokeWidth={spaceActive ? 2.5 : weatherFocused ? 2 : 1.1} opacity={weatherOpacity} />
+          <line x1={nowSpaceX} x2={nowSpaceX} y1={spacePadT} y2={spacePadT + spacePlotH} stroke="#e2e8f0" strokeDasharray="2 2" opacity="0.8" />
+          <text x={spacePadL} y={spaceH - 4} fill="#64748b" fontSize="8">−120s</text>
+          <text x={nowSpaceX} y={spaceH - 4} textAnchor="middle" fill="#e2e8f0" fontSize="8">NOW</text>
+          <text x={spacePadL + spacePlotW} y={spaceH - 4} textAnchor="end" fill="#64748b" fontSize="8">+120s</text>
+        </svg>
+        <div className="mt-1 flex items-center justify-between font-mono text-[9px] text-slate-500">
+          <span><span className="text-sky-400">━</span> PLANET-PLANET {spacePlanetRttSec.toFixed(1)}s</span>
+          <span>0–100s RTT · gaps = blackout</span>
+        </div>
+      </div>
+
       {/* 24h Sol Solar Light & RTT Chart */}
       <div className="rounded-lg border border-slate-800/90 bg-[#0B101A] p-2.5">
         <div className="mb-1.5 flex items-center justify-between">

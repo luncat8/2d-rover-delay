@@ -16,7 +16,17 @@ const advance = (seconds: number): void => {
 const base = sim.lastReported;
 const mkReport = (stamp: number, x: number, arriveAt: number): TelemetryPacket => {
 	const state: RoverState = { ...base, simTime: stamp, x };
-	return { emittedAt: stamp, arriveAt, state, linkQuality: 1, path: [] };
+	return {
+		emittedAt: stamp,
+		arriveAt,
+		channel: 'DIRECT',
+		requestedMode: 'DIRECT',
+		transmittedAt: arriveAt - 1,
+		oneWayDelay: 1,
+		state,
+		linkQuality: 1,
+		path: [],
+	};
 };
 const older = mkReport(base.simTime + 100, 11, sim.simTime + 0.2);
 const newer = mkReport(base.simTime + 200, 500, sim.simTime + 0.1);
@@ -42,7 +52,10 @@ const advance2 = (seconds: number): void => {
 
 const mkCmd = (id: number, wpId: number, wpX: number, arriveAt: number): CommandPacket => ({
 	id,
+	channel: 'DIRECT',
+	requestedMode: 'DIRECT',
 	sentAt: sim2.simTime - 1,
+	transmittedAt: sim2.simTime - 1,
 	oneWayDelay: 1,
 	arriveAt,
 	waypoints: [{ id: wpId, x: wpX, y: ry }],

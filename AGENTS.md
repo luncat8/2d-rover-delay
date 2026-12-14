@@ -53,9 +53,16 @@ getObj().data().action()
 - keep this map updated when ownership changes:
 	main.js — owns boot/wiring only. edit for load order, boot, wiring.
 	ui.js — owns <ui concern>. edit for <ui changes>.
+	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/App.tsx — owns application snapshots and panel wiring. edit for top-level controls and refresh.
+	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/components/CommsLogPanel.tsx — owns channel status, dispatch controls and comms log. edit for queue and radio UI.
+	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/components/LightCalendarPanel.tsx — owns light-calendar forecasts and latency charting. edit for direct/space RTT series.
 	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/components/MapViewport.tsx — owns map rendering and pointer gestures. edit for graph hit targets, gestures and overlays.
-	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/sim/engine.ts — owns rover simulation, commands and graph task compilation. edit for graph actions, task behavior and telemetry.
+	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/sim/engine.ts — owns rover simulation, radio routing and graph task compilation. edit for channel delivery, graph actions and telemetry.
 	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/sim/graphHitTesting.ts — owns screen-space graph pick radii and gesture thresholds. edit for display-size conversion.
+	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/sim/messengerDrone.ts — owns drone mission timing and outage telemetry buffer. edit for availability and payload handoff.
+	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/sim/radio.ts — owns direct, drone and space radio timing models. edit for channel delay formulas.
+	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/sim/radioWaves.ts — owns channel-coloured radio and drone animations. edit for transmission visuals.
+	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/sim/types.ts — owns simulation state and packet contracts. edit for shared data shapes.
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
 - Keep files under ~600 lines where practical. Go beyond that only with a reason
 - moves are pure moves: contiguous ranges, snap to enclosing declarations, no behavior change.

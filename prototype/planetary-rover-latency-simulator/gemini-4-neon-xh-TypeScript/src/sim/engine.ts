@@ -1,5 +1,5 @@
-// owns: rover simulation state, command sequencing and graph task compilation
-// edit for: mission transitions, graph actions, telemetry ingestion and RETURN
+// owns: rover simulation, radio-channel routing and graph task compilation
+// edit for: mission transitions, channel delivery, telemetry ingestion and RETURN
 
 import {
   cloneRoverState,
@@ -13,12 +13,23 @@ import {
 } from './physics';
 import { NetPoint, PlannedRoute, RouteGraph } from './graph';
 import { getWeatherFactor, INITIAL_SIM_TIME } from './solar';
-import { getDirectOwltSec, getLinkRttTrendSec, getObstacleFactor } from './radio';
+import {
+  getDirectOwltSec,
+  getLinkRttTrendSec,
+  getMessengerDroneOneWaySec,
+  getObstacleFactor,
+  getSpaceRadioConditions,
+  getSpaceRadioOneWaySec,
+  isSpaceLinkAvailable,
+} from './radio';
+import { MESSENGER_DRONE_AUTO_DELAY_REAL_SEC, MessengerDrone } from './messengerDrone';
 import { PlanetaryMap } from './terrain';
 import {
   CommandPacket,
   CommsEvent,
   PredictionResult,
+  RadioChannel,
+  RadioMode,
   RoverState,
   TelemetryPacket,
   Vec2,
@@ -78,6 +89,10 @@ export class MissionSimulation {
   /** How many reportedTrail points have already been folded into the net as confirmed edges */
   private trailIngested = 0;
 
+  /** Selected channel policy for new packets; existing packets keep their requested mode */
+  channelMode: RadioMode = 'AUTO';
+  lastActiveChannel: RadioChannel = 'DIRECT';
+
   /** Uplink commands sent from Earth -> Planet */
   uplinkQueue: CommandPacket[] = [];
   /** Recent command history for UI log & predictor */
@@ -85,6 +100,8 @@ export class MissionSimulation {
 
   /** Downlink telemetry packets sent from Planet -> Earth */
   downlinkQueue: TelemetryPacket[] = [];
+  /** Messenger-drone missions, outage buffering and direct-link outage timing */
+  readonly messengerDrone = new MessengerDrone();
 
   /** Historical reported rover positions (confirmed by Earth) */
   reportedTrail: Array<{ x: number; y: number; dbm: number; overSpeed: boolean }> = [];
@@ -95,8 +112,8 @@ export class MissionSimulation {
   private roverPathSent = 0;
 
   /** Visual-only crossings: the map keeps a dot on screen even when the link delay is tiny */
-  uplinkBeacons: Array<{ t0: number; spanSec: number }> = [];
-  downlinkBeacons: Array<{ x: number; y: number; t0: number; spanSec: number }> = [];
+  uplinkBeacons: Array<{ channel: RadioChannel; t0: number; spanSec: number }> = [];
+  downlinkBeacons: Array<{ x: number; y: number; channel: RadioChannel; t0: number; spanSec: number }> = [];
 
   /** Event log for operator console */
   commsLog: CommsEvent[] = [];
@@ -113,10 +130,12 @@ export class MissionSimulation {
 
   /** Last time Earth received a valid telemetry packet */
   lastDownlinkReceivedAt: number;
-  /** Number of dropped packets due to RF blackout */
-  droppedTelemetryCount = 0;
+  /** Number of heartbeat samples that could not use the direct link */
+  directMissedTelemetryCount = 0;
   /** Packets that arrived out of order and were skipped by the timestamp guard */
   staleTelemetryCount = 0;
+  private warnedUnavailableCommands = new Set<number>();
+  private warnedTelemetryModes = new Set<RadioMode>();
 
   constructor(seed = 4207) {
     this.map = new PlanetaryMap(seed);
@@ -168,9 +187,14 @@ export class MissionSimulation {
     this.doneWaypoints = [];
     this.returnQueued = false;
     this.targetMaxSpeed = FLAT_MAX_ENGINE_SPEED;
+    this.channelMode = 'AUTO';
+    this.lastActiveChannel = 'DIRECT';
+    this.warnedUnavailableCommands.clear();
+    this.warnedTelemetryModes.clear();
     this.uplinkQueue = [];
     this.commandHistory = [];
     this.downlinkQueue = [];
+    this.messengerDrone.reset();
     this.reportedTrail = [
       { x: rep.x, y: rep.y, dbm: rep.measuredSignalDbm, overSpeed: false },
     ];
@@ -179,7 +203,7 @@ export class MissionSimulation {
     this.nextCmdId = 1;
     this.nextEventId = 1;
     this.physicsAccumulator = 0;
-    this.droppedTelemetryCount = 0;
+    this.directMissedTelemetryCount = 0;
     this.staleTelemetryCount = 0;
     this.roverPath = [];
     this.roverPathSent = 0;
@@ -252,6 +276,26 @@ export class MissionSimulation {
     return getWeatherFactor(this.simTime);
   }
 
+  get currentSpaceRadioConditions() {
+    return getSpaceRadioConditions(this.simTime);
+  }
+
+  get currentSpaceLinkUp(): boolean {
+    return isSpaceLinkAvailable(this.simTime);
+  }
+
+  get currentSpaceRtt(): number {
+    return this.currentSpaceRadioConditions.totalRttSec;
+  }
+
+  get currentSpacePlanetRtt(): number {
+    return this.currentSpaceRadioConditions.planetRttSec;
+  }
+
+  get currentSpaceWeatherFactor(): number {
+    return this.currentSpaceRadioConditions.weatherFactor;
+  }
+
   /** Relief obstacle multiplier of the direct link right now */
   get currentObstacleFactor(): number {
     return getObstacleFactor(
@@ -265,9 +309,212 @@ export class MissionSimulation {
     return Math.hypot(this.trueRover.x - base.x, this.trueRover.y - base.y);
   }
 
+  setChannelMode(mode: RadioMode): void {
+    if (mode === this.channelMode) return;
+    this.channelMode = mode;
+    this.addEvent('CMD', `RADIO mode set to ${mode}; applies to new packets.`);
+    this.prediction = this.computePrediction();
+  }
+
   /** Seconds since Earth received the last telemetry update */
   get telemetryAgeSec(): number {
     return Math.max(0, this.simTime - this.lastReported.simTime);
+  }
+
+  launchMessengerDrone(): boolean {
+    return this.tryLaunchMessengerDrone('MANUAL');
+  }
+
+  private resolveRadioChannel(mode: RadioMode): RadioChannel {
+    if (mode === 'DIRECT') return this.trueRover.radioLinkOk ? 'DIRECT' : 'HOLD';
+    if (mode === 'SPACE') return this.currentSpaceLinkUp ? 'SPACE' : 'HOLD';
+    if (mode === 'DRONE') return this.droneAvailable ? 'DRONE' : 'HOLD';
+    if (this.trueRover.radioLinkOk) return 'DIRECT';
+
+    const droneWeatherOk = this.currentWeatherFactor <= 4;
+    if (droneWeatherOk) {
+      if (this.messengerDrone.mission) return 'HOLD';
+      return this.messengerDrone.directOutageRealSec >= MESSENGER_DRONE_AUTO_DELAY_REAL_SEC
+        ? 'DRONE'
+        : 'HOLD';
+    }
+    return this.currentSpaceLinkUp ? 'SPACE' : 'HOLD';
+  }
+
+  private get droneAvailable(): boolean {
+    return (
+      !this.trueRover.radioLinkOk &&
+      this.currentWeatherFactor <= 4 &&
+      this.messengerDrone.mission === null
+    );
+  }
+
+  private routePendingRadioTraffic(): void {
+    let manualDroneRequested = false;
+    let autoDroneRequested = false;
+    for (const command of this.uplinkQueue) {
+      if (command.channel !== 'HOLD') continue;
+      const channel = this.resolveRadioChannel(command.requestedMode);
+      if (channel === 'DRONE') {
+        if (command.requestedMode === 'DRONE') manualDroneRequested = true;
+        else autoDroneRequested = true;
+        continue;
+      }
+      if (channel === 'DIRECT' || channel === 'SPACE') {
+        this.transmitCommand(command, channel);
+        continue;
+      }
+      this.warnUnavailableCommand(command);
+    }
+
+    for (let i = 0; i < this.messengerDrone.telemetryBuffer.length; ) {
+      const packet = this.messengerDrone.telemetryBuffer[i];
+      const channel = this.resolveRadioChannel(packet.requestedMode);
+      if (channel === 'DRONE') {
+        if (packet.requestedMode === 'DRONE') manualDroneRequested = true;
+        else autoDroneRequested = true;
+        i++;
+        continue;
+      }
+      if (channel === 'DIRECT' || channel === 'SPACE') {
+        this.messengerDrone.telemetryBuffer.splice(i, 1);
+        this.transmitTelemetry(packet, channel);
+        continue;
+      }
+      this.warnUnavailableTelemetry(packet.requestedMode);
+      i++;
+    }
+
+    if (manualDroneRequested) {
+      this.tryLaunchMessengerDrone('MANUAL');
+    } else if (autoDroneRequested) {
+      this.tryLaunchMessengerDrone('AUTO');
+    }
+  }
+
+  private transmitCommand(command: CommandPacket, channel: 'DIRECT' | 'SPACE'): void {
+    const oneWaySec =
+      channel === 'DIRECT'
+        ? this.linkOwlt(this.trueRover.x, this.trueRover.y)
+        : getSpaceRadioOneWaySec(this.simTime);
+    command.channel = channel;
+    command.transmittedAt = this.simTime;
+    command.oneWayDelay = oneWaySec;
+    command.arriveAt = this.simTime + oneWaySec;
+    this.lastActiveChannel = channel;
+    this.warnedUnavailableCommands.delete(command.id);
+    this.uplinkBeacons.push({ channel, t0: this.simTime, spanSec: this.crossingSpan(oneWaySec) });
+    this.addEvent(
+      'TX_SENT',
+      `TX CMD #${command.id} via ${channel}: ${command.label} (OWLT ${oneWaySec.toFixed(1)}s).`
+    );
+  }
+
+  private transmitTelemetry(packet: TelemetryPacket, channel: 'DIRECT' | 'SPACE'): void {
+    const oneWaySec =
+      channel === 'DIRECT'
+        ? this.linkOwlt(this.trueRover.x, this.trueRover.y)
+        : getSpaceRadioOneWaySec(this.simTime);
+    packet.channel = channel;
+    packet.transmittedAt = this.simTime;
+    packet.oneWayDelay = oneWaySec;
+    packet.arriveAt = this.simTime + oneWaySec;
+    this.downlinkQueue.push(packet);
+    this.downlinkBeacons.push({
+      x: packet.state.x,
+      y: packet.state.y,
+      channel,
+      t0: this.simTime,
+      spanSec: this.crossingSpan(oneWaySec),
+    });
+    this.lastActiveChannel = channel;
+    this.warnedTelemetryModes.delete(packet.requestedMode);
+  }
+
+  private warnUnavailableCommand(command: CommandPacket): void {
+    if (command.requestedMode === 'AUTO' || this.warnedUnavailableCommands.has(command.id)) return;
+    this.warnedUnavailableCommands.add(command.id);
+    this.addEvent('WARN', `${command.requestedMode} unavailable; CMD #${command.id} held until that channel opens.`);
+  }
+
+  private warnUnavailableTelemetry(mode: RadioMode): void {
+    if (mode === 'AUTO' || this.warnedTelemetryModes.has(mode)) return;
+    this.warnedTelemetryModes.add(mode);
+    this.addEvent('WARN', `${mode} downlink unavailable; telemetry is being buffered.`);
+  }
+
+  private tryLaunchMessengerDrone(launchMode: 'AUTO' | 'MANUAL'): boolean {
+    if (this.messengerDrone.mission) {
+      if (launchMode === 'MANUAL') this.addEvent('WARN', 'DRONE: messenger already on a mission.');
+      return false;
+    }
+    if (this.trueRover.radioLinkOk) {
+      if (launchMode === 'MANUAL') this.addEvent('WARN', 'DRONE: direct radio is available; dispatch refused.');
+      return false;
+    }
+    const weather = this.currentWeatherFactor;
+    if (weather > 4) {
+      if (launchMode === 'MANUAL') {
+        this.addEvent('WARN', `DRONE: weather ×${weather.toFixed(1)} exceeds the ×4.0 flight limit.`);
+      }
+      return false;
+    }
+
+    let commandCount = 0;
+    for (const command of this.uplinkQueue) {
+      if (
+        command.channel === 'HOLD' &&
+        (command.requestedMode === 'AUTO' || command.requestedMode === 'DRONE')
+      ) {
+        commandCount++;
+      }
+    }
+    let telemetryCount = 0;
+    for (const packet of this.messengerDrone.telemetryBuffer) {
+      if (packet.requestedMode === 'AUTO' || packet.requestedMode === 'DRONE') telemetryCount++;
+    }
+    if (commandCount === 0 && telemetryCount === 0) {
+      if (launchMode === 'MANUAL') this.addEvent('WARN', 'DRONE: no eligible held packets to carry.');
+      return false;
+    }
+
+    const rover = this.trueRover;
+    const oneWaySec = getMessengerDroneOneWaySec(this.currentLinkDistPx);
+    if (!this.messengerDrone.launch(this.simTime, rover, oneWaySec, commandCount, launchMode)) {
+      return false;
+    }
+    const mission = this.messengerDrone.mission!;
+    this.lastActiveChannel = 'DRONE';
+    for (const command of this.uplinkQueue) {
+      if (
+        command.channel !== 'HOLD' ||
+        (command.requestedMode !== 'AUTO' && command.requestedMode !== 'DRONE')
+      ) {
+        continue;
+      }
+      command.channel = 'DRONE';
+      command.transmittedAt = mission.launchedAt;
+      command.oneWayDelay = oneWaySec;
+      command.arriveAt = mission.pickupAt;
+      this.warnedUnavailableCommands.delete(command.id);
+      this.lastActiveChannel = 'DRONE';
+      this.addEvent(
+        'TX_SENT',
+        `TX CMD #${command.id} via DRONE: ${command.label} (flight ${oneWaySec.toFixed(1)}s).`
+      );
+    }
+    this.addEvent(
+      'CMD',
+      `DRONE ${launchMode}: outbound with ${commandCount} command(s), ${telemetryCount} report(s) queued for return; ${oneWaySec.toFixed(1)}s each way.`
+    );
+    this.prediction = this.computePrediction();
+    return true;
+  }
+
+  private updateMessengerDroneLink(realDeltaSec: number): void {
+    const restored = this.messengerDrone.observeDirectLink(this.trueRover.radioLinkOk, realDeltaSec);
+    if (restored) this.addEvent('CMD', 'DIRECT restored; held packets re-evaluated.');
+    this.routePendingRadioTraffic();
   }
 
   /** Advance simulation by realElapsedSec (from requestAnimationFrame) */
@@ -297,6 +544,14 @@ export class MissionSimulation {
   private stepOnce(dt: number): void {
     this.simTime += dt;
 
+    const droneTelemetry = this.messengerDrone.advance(this.simTime);
+    if (droneTelemetry) {
+      for (const packet of droneTelemetry) this.downlinkQueue.push(packet);
+      if (droneTelemetry.length > 0) {
+        this.addEvent('RX_APPLIED', `DRONE returned ${droneTelemetry.length} telemetry report(s).`);
+      }
+    }
+
     // A queued route-mode RETURN fires once the end point is reached (true-side solve)
     if (this.returnQueued && this.routeEndReached()) {
       this.returnQueued = false;
@@ -315,17 +570,6 @@ export class MissionSimulation {
       this.simTime >= this.downlinkBeacons[0].t0 + this.downlinkBeacons[0].spanSec
     ) {
       this.downlinkBeacons.shift();
-    }
-
-    // A command sent into a blackout waits at HQ: re-stamp it once the direct link is back
-    if (this.trueRover.radioLinkOk) {
-      for (const cmd of this.uplinkQueue) {
-        if (!Number.isFinite(cmd.arriveAt)) {
-          const owlt = this.linkOwlt(this.trueRover.x, this.trueRover.y);
-          cmd.arriveAt = this.simTime + owlt;
-          this.uplinkBeacons.push({ t0: this.simTime, spanSec: this.crossingSpan(owlt) });
-        }
-      }
     }
 
     // 1. Check Uplink Command arrivals at the Rover!
@@ -354,7 +598,7 @@ export class MissionSimulation {
         newest.status = 'SUPERSEDED';
         this.addEvent(
           'RX_DISCARD',
-          `Rover RX stale CMD #${newest.id}: already at CMD #${this.trueRover.lastCmdId}, discarded.`
+          `Rover RX stale CMD #${newest.id} via ${newest.channel}: already at CMD #${this.trueRover.lastCmdId}, discarded.`
         );
       } else {
         // The rover knows which points it already solved; Earth does not until the next downlink. Skip them
@@ -372,16 +616,16 @@ export class MissionSimulation {
 
         if (kept.length === 0) {
           const why = skipCount > 0 ? `all ${wanted} pt(s) already solved` : `dropped ${droppedCount} old pt(s)`;
-          this.addEvent('STOP', `Rover RX CMD #${newest.id}: HALT (${why}).`);
+          this.addEvent('STOP', `Rover RX CMD #${newest.id} via ${newest.channel}: HALT (${why}).`);
         } else if (droppedCount > 0) {
           this.addEvent(
             'RX_DISCARD',
-            `Rover RX CMD #${newest.id}: Loaded ${kept.length} pt(s), discarded ${droppedCount} old pt(s)${suffix}.`
+            `Rover RX CMD #${newest.id} via ${newest.channel}: Loaded ${kept.length} pt(s), discarded ${droppedCount} old pt(s)${suffix}.`
           );
         } else {
           this.addEvent(
             'RX_APPLIED',
-            `Rover RX CMD #${newest.id}: Navigating ${kept.length} waypoint(s)${suffix}.`
+            `Rover RX CMD #${newest.id} via ${newest.channel}: Navigating ${kept.length} waypoint(s)${suffix}.`
           );
         }
       }
@@ -389,6 +633,7 @@ export class MissionSimulation {
 
     // 2. Step True Rover physics on the planet
     this.trueRover = stepRoverPhysics(this.trueRover, this.map, dt, false);
+    this.updateMessengerDroneLink(dt / this.simSpeed);
 
     // Buffered odometry: the driven path is recorded at full rate regardless of heartbeat cadence,
     // so Earth's confirmed trail (and a RETURN along it) never turns into straight-line shortcuts
@@ -407,29 +652,31 @@ export class MissionSimulation {
     // 3. Rover emits periodic downlink telemetry + video frame packets
     if (this.simTime - this.lastTelemetryEmitTime >= HEARTBEAT_REAL_SEC * this.simSpeed) {
       this.lastTelemetryEmitTime = this.simTime;
-      if (this.trueRover.radioLinkOk) {
-        const owlt = this.linkOwlt(this.trueRover.x, this.trueRover.y);
-        const linkQuality = Math.max(
+      const packet: TelemetryPacket = {
+        emittedAt: this.simTime,
+        arriveAt: Infinity,
+        channel: 'HOLD',
+        requestedMode: this.channelMode,
+        transmittedAt: null,
+        oneWayDelay: 0,
+        state: cloneRoverState(this.trueRover),
+        linkQuality: Math.max(
           0,
           Math.min(1, (this.trueRover.measuredSignalDbm - -118) / (-48 - -118))
+        ),
+        path: this.roverPath.slice(this.roverPathSent),
+      };
+      this.roverPathSent = this.roverPath.length;
+      if (!this.trueRover.radioLinkOk) this.directMissedTelemetryCount++;
+      const overflowBefore = this.messengerDrone.bufferOverflowCount;
+      this.messengerDrone.bufferTelemetry(packet);
+      if (this.messengerDrone.bufferOverflowCount > overflowBefore) {
+        this.addEvent(
+          'WARN',
+          `Telemetry buffer full: oldest report discarded (${this.messengerDrone.bufferOverflowCount} total).`
         );
-        this.downlinkQueue.push({
-          emittedAt: this.simTime,
-          arriveAt: this.simTime + owlt,
-          state: cloneRoverState(this.trueRover),
-          linkQuality,
-          path: this.roverPath.slice(this.roverPathSent),
-        });
-        this.roverPathSent = this.roverPath.length;
-        this.downlinkBeacons.push({
-          x: this.trueRover.x,
-          y: this.trueRover.y,
-          t0: this.simTime,
-          spanSec: this.crossingSpan(owlt),
-        });
-      } else {
-        this.droppedTelemetryCount++;
       }
+      this.routePendingRadioTraffic();
     }
 
     // 4. Deliver Downlink Telemetry packets arriving at Earth. Variable delays can reorder them:
@@ -1061,16 +1308,16 @@ export class MissionSimulation {
     return g;
   }
 
-  /** Internal helper to package & transmit a route immediately (defaults to the operator's plan) */
+  /** Package a route command, then resolve its selected channel without changing older packets. */
   private transmitRouteCommand(label: string, route: Waypoint[] = this.plannedWaypoints): void {
-    const owlt = this.linkOwlt(this.trueRover.x, this.trueRover.y);
-    // Link down: the message holds at HQ until the direct link returns (draft: delay -> infinity)
-    const held = !this.trueRover.radioLinkOk;
     const packet: CommandPacket = {
       id: this.nextCmdId++,
+      channel: 'HOLD',
+      requestedMode: this.channelMode,
       sentAt: this.simTime,
-      oneWayDelay: owlt,
-      arriveAt: held ? Infinity : this.simTime + owlt,
+      transmittedAt: null,
+      oneWayDelay: 0,
+      arriveAt: Infinity,
       waypoints: cloneWaypoints(route),
       targetMaxSpeed: this.targetMaxSpeed,
       status: 'IN_FLIGHT',
@@ -1079,34 +1326,27 @@ export class MissionSimulation {
     };
 
     this.uplinkQueue.push(packet);
-    if (!held) {
-      this.uplinkBeacons.push({ t0: this.simTime, spanSec: this.crossingSpan(owlt) });
-    }
     this.commandHistory.unshift(packet);
-    if (this.commandHistory.length > 120) {
-      this.commandHistory.length = 120;
-    }
-
-    this.addEvent(
-      'TX_SENT',
-      held
-        ? `TX CMD #${packet.id}: ${label} (HOLD, link down)`
-        : `TX CMD #${packet.id}: ${label} (OWLT ${owlt.toFixed(1)}s)`
-    );
-
-    // Immediately refresh prediction so the operator sees predicted state respond right away
+    if (this.commandHistory.length > 120) this.commandHistory.length = 120;
+    this.addEvent('TX_SENT', `TX CMD #${packet.id}: ${label} (${packet.requestedMode} selected).`);
+    this.routePendingRadioTraffic();
     this.prediction = this.computePrediction();
   }
 
   /**
-   * Forward-predicts the rover's state from Earth's `lastReported` telemetry (T - OWLT)
-   * forward through all already-transmitted commands that arrive before `T_now + OWLT(T_now)`.
-   * Returns exact predicted state at `T_now` AND at `T_arrival = T_now + OWLT(T_now)`
-   * (where the rover will be when a command transmitted RIGHT NOW reaches it!).
+   * Forward-predicts from Earth's `lastReported` state through transmitted commands up to the
+   * selected channel's next-message arrival time; unavailable modes retain the direct-radio forecast.
    */
   computePrediction(): PredictionResult {
     const tNow = this.simTime;
-    const tArrival = tNow + this.linkOwlt(this.trueRover.x, this.trueRover.y);
+    const predictionChannel = this.resolveRadioChannel(this.channelMode);
+    const nextOwlt =
+      predictionChannel === 'SPACE'
+        ? getSpaceRadioOneWaySec(this.simTime)
+        : predictionChannel === 'DRONE'
+          ? getMessengerDroneOneWaySec(this.currentLinkDistPx)
+          : this.linkOwlt(this.trueRover.x, this.trueRover.y);
+    const tArrival = tNow + nextOwlt;
     const tStart = this.lastReported.simTime;
 
     // Collect all commands known to Earth that were sent and arrive in (tStart, tArrival]

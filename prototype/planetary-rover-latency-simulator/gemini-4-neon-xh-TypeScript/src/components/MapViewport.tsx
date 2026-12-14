@@ -34,7 +34,7 @@ import {
   planRoverMarkers,
   RoverMarkerInput,
 } from '../sim/roverMarkers';
-import { drawLinkWaves } from '../sim/radioWaves';
+import { drawLinkWaves, drawMessengerDroneFlight } from '../sim/radioWaves';
 import { RF_BLACKOUT_THRESHOLD_DBM, RF_WEAK_THRESHOLD_DBM } from '../sim/terrain';
 import {
   MAP_SIZE,
@@ -539,6 +539,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           }
 
           drawLinkWaves(ctx, sim, scale, bsX, bsY, pred.x, pred.y);
+          drawMessengerDroneFlight(ctx, sim, scale, bsX, bsY);
 
           // 6. Confirmed Historical Breadcrumb Trail (reported by rover)
           if (sim.reportedTrail.length > 1) {
@@ -863,10 +864,14 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           ctx.font = '600 10px "JetBrains Mono", monospace';
           if (sim.uplinkQueue.length > 0) {
             const latestCmd = sim.uplinkQueue[sim.uplinkQueue.length - 1];
-            const total = Math.max(0.1, latestCmd.arriveAt - latestCmd.sentAt);
-            const prog = Math.max(0, Math.min(1, (sim.simTime - latestCmd.sentAt) / total));
+            const startedAt = latestCmd.transmittedAt;
+            const held = latestCmd.channel === 'HOLD' || startedAt === null || !Number.isFinite(latestCmd.arriveAt);
+            const prog = held || latestCmd.oneWayDelay <= 0
+              ? 0
+              : Math.max(0, Math.min(1, (sim.simTime - startedAt) / latestCmd.oneWayDelay));
             const eta = Math.max(0, latestCmd.arriveAt - sim.simTime);
-            const txt = `TX CMD #${latestCmd.id} • ETA ${eta.toFixed(1)}s`;
+            const status = held ? 'HOLD' : `${latestCmd.channel} ETA ${eta.toFixed(1)}s`;
+            const txt = `TX CMD #${latestCmd.id} • ${status}`;
             const tw = ctx.measureText(txt).width + 20;
             const bx = cssSide - tw - 8;
             const by = 8;

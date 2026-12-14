@@ -1,3 +1,6 @@
+// owns: shared simulation data contracts and map units
+// edit for: rover state, packet channels and operator-facing types
+
 export const MAP_SIZE = 512;
 
 export interface Vec2 {
@@ -96,11 +99,18 @@ export interface RoverState {
   solarFactor: number;
 }
 
+export type RadioMode = 'AUTO' | 'DIRECT' | 'DRONE' | 'SPACE';
+export type RadioChannel = 'DIRECT' | 'DRONE' | 'SPACE' | 'HOLD';
+
 export interface CommandPacket {
   id: number;
-  /** Earth simTime when command was sent */
+  channel: RadioChannel;
+  requestedMode: RadioMode;
+  /** Earth simTime when the operator created the command */
   sentAt: number;
-  /** One-way light time at transmission (seconds) */
+  /** Earth simTime when this packet left on its selected channel, null while held */
+  transmittedAt: number | null;
+  /** One-way travel time on the selected channel (seconds) */
   oneWayDelay: number;
   /** Planet simTime when rover receives command */
   arriveAt: number;
@@ -121,6 +131,12 @@ export interface TelemetryPacket {
   emittedAt: number;
   /** Earth simTime when snapshot arrives */
   arriveAt: number;
+  channel: RadioChannel;
+  requestedMode: RadioMode;
+  /** Earth simTime when this report started moving on its selected channel, null while held */
+  transmittedAt: number | null;
+  /** One-way travel time on the selected channel (seconds) */
+  oneWayDelay: number;
   /** Snapshot of rover state */
   state: RoverState;
   /** Signal quality [0..1] when emitted */
