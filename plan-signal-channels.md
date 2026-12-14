@@ -101,8 +101,9 @@ Draft: animate HQ→rover, rover→HQ, and rover reports at ~1/4 s to show the l
   by an eighth-power curve. The top ~7% of the weather index is a no-signal blackout (~2% of simulated
   time); total RTT is `Infinity` while blacked out, otherwise `planetRtt * weatherFactor`.
 - Plot per conclusion.md: one shared chart samples the 10..20 s planet-only RTT and the weathered
-  total RTT (0..100 s; blackout gaps) over ±12,000 simulation seconds. Buttons focus either series; when
-  SPACE is the selected/most recent active channel, the weathered series is highlighted.
+  total RTT (0..100 s; blackout gaps) over two synodic periods before now and one after (≈1,430
+  simulation seconds per period). Buttons focus either series; when SPACE is the selected/most recent
+  active channel, the weathered series is highlighted.
 
 ## 0.8 channel selection
 

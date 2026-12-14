@@ -3,10 +3,12 @@
 
 import {
 	getSpaceRadioConditions,
+	getSpaceRadioPlotWindow,
 	getSpaceWeatherFactor,
 	roundTripAt,
 	sampleSpaceRadioSeries,
 	SPACE_EVOLUTION_TIME_SCALE,
+	SPACE_SYNODIC_PERIOD_SIM_SEC,
 } from '../src/sim/radio';
 
 let failures = 0;
@@ -50,9 +52,17 @@ const sampled = sampleSpaceRadioSeries(
 const sampledGap = sampled.some((point) => !point.available && point.weatheredRttSec === Infinity);
 const sampledPlanetFinite = sampled.every((point) => Number.isFinite(point.planetRttSec));
 const current = getSpaceRadioConditions(318.75);
+const plotNow = 10000;
+const plotWindow = getSpaceRadioPlotWindow(plotNow);
 const scaledBlackout = getSpaceRadioConditions(438 * SPACE_EVOLUTION_TIME_SCALE);
 const unscaledTimeStillClear = getSpaceRadioConditions(438).available;
 
+check(
+	'synodic_period_repeats_geometry',
+	near(roundTripAt(SPACE_SYNODIC_PERIOD_SIM_SEC), roundTripAt(0), 1e-6)
+);
+check('space_plot_two_periods_before', near((plotNow - plotWindow.startSec) / SPACE_SYNODIC_PERIOD_SIM_SEC, 2));
+check('space_plot_one_period_after', near((plotWindow.endSec - plotNow) / SPACE_SYNODIC_PERIOD_SIM_SEC, 1));
 check('orbital_rtt_bounds', minimumRtt >= 10 && maximumRtt <= 20.001, `${minimumRtt}..${maximumRtt}`);
 check('space_weather_factor_bounds', minimumWeather >= 1 && maximumWeather <= 5.001, `${minimumWeather}..${maximumWeather}`);
 check('space_weather_blackouts_rare', blackoutShare >= 0.01 && blackoutShare <= 0.03, `${blackoutShare}`);
@@ -64,7 +74,8 @@ check('series_marks_blackout_gaps', sampledGap);
 check('series_keeps_baseline_during_blackout', sampledPlanetFinite);
 
 console.log(
-	`space_time_scale=${SPACE_EVOLUTION_TIME_SCALE}x space_min_rtt=${minimumRtt.toFixed(2)}s ` +
+	`space_time_scale=${SPACE_EVOLUTION_TIME_SCALE}x space_period=${SPACE_SYNODIC_PERIOD_SIM_SEC.toFixed(1)}s ` +
+		`space_min_rtt=${minimumRtt.toFixed(2)}s ` +
 		`space_max_rtt=${maximumRtt.toFixed(2)}s space_weather_min=${minimumWeather.toFixed(2)}x ` +
 		`space_weather_max=${maximumWeather.toFixed(2)}x space_blackout_share=${blackoutShare.toFixed(3)} ` +
 		`pass=${failures === 0}`

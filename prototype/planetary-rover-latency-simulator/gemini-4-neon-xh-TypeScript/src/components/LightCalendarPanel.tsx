@@ -10,7 +10,11 @@ import {
   sampleSolLightCurve,
   SOL_DURATION_SEC,
 } from '../sim/solar';
-import { sampleSpaceRadioSeries, SPACE_EVOLUTION_TIME_SCALE } from '../sim/radio';
+import {
+  getSpaceRadioPlotWindow,
+  sampleSpaceRadioSeries,
+  SPACE_SYNODIC_PERIOD_SIM_SEC,
+} from '../sim/radio';
 
 interface LightCalendarPanelProps {
   simTime: number;
@@ -53,19 +57,19 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
     [activeSol, baseRttSec]
   );
   const [spaceSeriesFocus, setSpaceSeriesFocus] = useState<'PLANET' | 'WEATHERED'>('PLANET');
-  const spaceWindowHalfSpan = 120 * SPACE_EVOLUTION_TIME_SCALE;
-  const spaceWindowStart = simTime - spaceWindowHalfSpan;
-  const spaceWindowEnd = simTime + spaceWindowHalfSpan;
+  const spaceWindow = getSpaceRadioPlotWindow(simTime);
+  const spaceWindowStart = spaceWindow.startSec;
+  const spaceWindowEnd = spaceWindow.endSec;
   const spaceSeries = useMemo(
     () => sampleSpaceRadioSeries(spaceWindowStart, spaceWindowEnd, 120),
     [spaceWindowStart, spaceWindowEnd]
   );
-  const spaceW = 340;
-  const spaceH = 110;
-  const spacePadL = 26;
-  const spacePadR = 31;
-  const spacePadT = 10;
-  const spacePadB = 18;
+  const spaceW = 380;
+  const spaceH = 148;
+  const spacePadL = 30;
+  const spacePadR = 36;
+  const spacePadT = 12;
+  const spacePadB = 22;
   const spacePlotW = spaceW - spacePadL - spacePadR;
   const spacePlotH = spaceH - spacePadT - spacePadB;
   const xOfSpaceTime = (time: number) =>
@@ -168,7 +172,7 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
             WITH SPACE WEATHER{spaceActive ? ' · ACTIVE' : ''}
           </button>
         </div>
-        <svg viewBox={`0 0 ${spaceW} ${spaceH}`} className="h-[112px] w-full rounded bg-[#070B12] ring-1 ring-slate-800/80">
+        <svg viewBox={`0 0 ${spaceW} ${spaceH}`} className="h-[148px] w-full rounded bg-[#070B12] ring-1 ring-slate-800/80">
           {[0, 50, 100].map((rtt) => (
             <g key={rtt}>
               <line
@@ -186,13 +190,13 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
           <path d={planetRttPath} fill="none" stroke="#38bdf8" strokeWidth={planetFocused ? 2 : 1.1} opacity={planetOpacity} />
           <path d={weatheredRttPath} fill="none" stroke="#c084fc" strokeWidth={spaceActive ? 2.5 : weatherFocused ? 2 : 1.1} opacity={weatherOpacity} />
           <line x1={nowSpaceX} x2={nowSpaceX} y1={spacePadT} y2={spacePadT + spacePlotH} stroke="#e2e8f0" strokeDasharray="2 2" opacity="0.8" />
-          <text x={spacePadL} y={spaceH - 4} fill="#64748b" fontSize="8">−12,000s</text>
+          <text x={spacePadL} y={spaceH - 4} fill="#64748b" fontSize="8">−2P</text>
           <text x={nowSpaceX} y={spaceH - 4} textAnchor="middle" fill="#e2e8f0" fontSize="8">NOW</text>
-          <text x={spacePadL + spacePlotW} y={spaceH - 4} textAnchor="end" fill="#64748b" fontSize="8">+12,000s</text>
+          <text x={spacePadL + spacePlotW} y={spaceH - 4} textAnchor="end" fill="#64748b" fontSize="8">+1P</text>
         </svg>
         <div className="mt-1 flex items-center justify-between font-mono text-[9px] text-slate-500">
           <span><span className="text-sky-400">━</span> PLANET-PLANET {spacePlanetRttSec.toFixed(1)}s</span>
-          <span>0–100s RTT · gaps = blackout</span>
+          <span>P ≈ {Math.round(SPACE_SYNODIC_PERIOD_SIM_SEC)} sim s · gaps = blackout</span>
         </div>
       </div>
 
