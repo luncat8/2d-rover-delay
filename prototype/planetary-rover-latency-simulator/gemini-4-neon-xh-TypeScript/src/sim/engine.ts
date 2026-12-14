@@ -64,6 +64,8 @@ export class MissionSimulation {
   graphDestNodeId: number | null = null;
   /** Exact destination when the task targets an edge point rather than a node */
   graphDestPoint: Vec2 | null = null;
+  /** First node picked by the pending bridge action (bridge click mode) */
+  bridgePendingNodeId: number | null = null;
   /** Last compiled graph task, drawn as the active route and used to keep visit ids stable */
   graphTask: Waypoint[] | null = null;
 
@@ -178,6 +180,7 @@ export class MissionSimulation {
     this.graphDestNodeId = null;
     this.graphDestPoint = null;
     this.graphTask = null;
+    this.bridgePendingNodeId = null;
 
     this.map.recordMeasuredSignal(rep.x, rep.y, rep.measuredSignalDbm);
     this.measuredRfVersion++;
@@ -531,8 +534,8 @@ export class MissionSimulation {
    * queues the return behind the plan's end point and fires it once Earth confirms the plan empty;
    * an empty plan fires immediately via the history join below.
    */
-  commandRoverHome(mode: 'append' | 'direct' | 'graph' = 'append'): void {
-    if (mode === 'graph') {
+  commandRoverHome(mode: 'append' | 'direct' | 'graph' | 'bridge' = 'append'): void {
+    if (mode === 'graph' || mode === 'bridge') {
       this.graphReturn();
       return;
     }
@@ -691,6 +694,7 @@ export class MissionSimulation {
 
   /** Graph click: navigate to a net node, to a point on an edge, or create a new destination. */
   graphClick(x: number, y: number): void {
+    this.bridgePendingNodeId = null;
     const start = this.prediction.stateAtArrival;
     const startPt = { x: start.x, y: start.y };
     const nodeId = this.graphNodeAt(x, y);
@@ -714,6 +718,54 @@ export class MissionSimulation {
       return;
     }
     this.graphCreateDestination(startPt, { x, y });
+  }
+
+  /** Bridge action, first/second click: pick two nodes to join with an explicit planned edge. */
+  graphBridgeClick(x: number, y: number): void {
+    const nodeId = this.graphNodeAt(x, y);
+    if (nodeId === null) {
+      this.graphBridgeCancel();
+      return;
+    }
+    if (this.bridgePendingNodeId === null) {
+      this.bridgePendingNodeId = nodeId;
+      const n = this.graph.getOrThrowNode(nodeId);
+      this.addEvent('CMD', `GRAPH bridge: from (${Math.round(n.x)}, ${Math.round(n.y)}).`);
+      return;
+    }
+    if (nodeId === this.bridgePendingNodeId) {
+      this.graphBridgeCancel();
+      return;
+    }
+    this.graphBridge(this.bridgePendingNodeId, nodeId);
+    this.bridgePendingNodeId = null;
+  }
+
+  /** Operator bridge: an explicit planned edge between two nodes, never a confirmed trail. */
+  graphBridge(aId: number, bId: number): void {
+    if (aId === bId) return;
+    const a = this.graph.getOrThrowNode(aId);
+    const b = this.graph.getOrThrowNode(bId);
+    const already = this.graph.edgeIdList().some((id) => {
+      const e = this.graph.getEdge(id)!;
+      return (e.a === aId && e.b === bId) || (e.a === bId && e.b === aId);
+    });
+    if (already) {
+      this.addEvent('WARN', 'GRAPH bridge: those nodes are already joined.');
+      return;
+    }
+    const labels = this.graph.componentLabels();
+    const same = labels.get(aId) === labels.get(bId);
+    this.graph.addEdge(aId, bId);
+    this.addEvent(
+      'CMD',
+      `GRAPH bridge: planned edge (${Math.round(a.x)}, ${Math.round(a.y)}) <-> (${Math.round(b.x)}, ${Math.round(b.y)})${same ? ' (same component)' : ' (components joined)'}.`
+    );
+    this.recompileGraphTask();
+  }
+
+  graphBridgeCancel(): void {
+    this.bridgePendingNodeId = null;
   }
 
   /** Graph edit preview: the edge point a modifier-click would insert a junction at. */

@@ -222,5 +222,63 @@ check('already_there_silent', g9.commandHistory.length === cmdsBeforeThere);
 check('already_there_logged', g9.commsLog.some((ev) => ev.message.includes('already at the destination')));
 check('already_there_keeps_task', g9.graphTask === null);
 
+// --- bridge action: an explicit planned edge between components ---
+const gb = new MissionSimulation(4207);
+gb.simSpeed = 1;
+gb.targetMaxSpeed = 1.0;
+gb.graphClick(hq.x + 150, hq.y + 120);
+// isolate the destination: drop every edge incident to its attachment
+const destB = gb.graphDestNodeId!;
+const attachB = gb.graph.nodeIdList().find((id) => id !== destB && id !== gb.graph.hqNodeId)!;
+gb.graph.removeNode(attachB);
+check('bridge_setup_disconnected', gb.graph.canReachHq(destB) === false);
+const cmdsBeforeBridge = gb.commandHistory.length;
+gb.graphBridgeClick(hq.x, hq.y); // first pick: HQ
+check('bridge_first_pick', gb.bridgePendingNodeId === gb.graph.hqNodeId);
+const dnB = gb.graph.getOrThrowNode(destB);
+gb.graphBridgeClick(dnB.x, dnB.y); // second pick: destination
+check('bridge_clears_pending', gb.bridgePendingNodeId === null);
+check('bridge_adds_edge', gb.graph.canReachHq(destB));
+check('bridge_edge_planned', gb.graph.edgeIdList().every((id) => gb.graph.getEdge(id)!.status === 'planned'));
+check('bridge_restores_lost_route', gb.commandHistory.length === cmdsBeforeBridge + 1);
+check('bridge_route_label', gb.commandHistory[0].label === 'GRAPH edit: route updated');
+
+// bridging with no active destination is Earth-side only: nothing is sent
+const gb3 = new MissionSimulation(4207);
+gb3.simSpeed = 1;
+gb3.targetMaxSpeed = 1.0;
+const lone = gb3.graph.addNode(hq.x + 200, hq.y - 100);
+const cmdsBeforeLone = gb3.commandHistory.length;
+gb3.graphBridge(gb3.graph.hqNodeId, lone);
+check('bridge_no_task_silent', gb3.commandHistory.length === cmdsBeforeLone);
+
+// bridging two already-joined nodes warns and adds nothing
+const edgesBeforeDup = gb.graph.edgeCount;
+gb.graphBridge(gb.graph.hqNodeId, destB);
+check('bridge_duplicate_warns', gb.graph.edgeCount === edgesBeforeDup);
+
+// a bridge that restores a lost route re-plans and sends a replacement
+const gb2 = new MissionSimulation(4207);
+gb2.simSpeed = 1;
+gb2.targetMaxSpeed = 1.0;
+gb2.graphClick(hq.x + 150, hq.y + 120);
+const dest2 = gb2.graphDestNodeId!;
+const attach2 = gb2.graph.nodeIdList().find((id) => id !== dest2 && id !== gb2.graph.hqNodeId)!;
+gb2.graph.removeNode(attach2);
+const cmdsBeforeRestore = gb2.commandHistory.length;
+gb2.graphBridge(gb2.graph.hqNodeId, dest2);
+check('bridge_restores_route', gb2.commandHistory.length === cmdsBeforeRestore + 1);
+
+// clicking empty space cancels a pending bridge
+gb2.graphBridgeClick(hq.x, hq.y);
+check('bridge_pending_set', gb2.bridgePendingNodeId === gb2.graph.hqNodeId);
+gb2.graphBridgeClick(hq.x + 250, hq.y + 250);
+check('bridge_click_empty_cancels', gb2.bridgePendingNodeId === null);
+
+// a graph click clears a pending bridge
+gb2.graphBridgeClick(hq.x, hq.y);
+gb2.graphClick(hq.x, hq.y);
+check('bridge_graph_click_cancels', gb2.bridgePendingNodeId === null);
+
 console.log(`graph_engine_pass=${failures === 0}`);
 if (failures > 0) process.exit(1);

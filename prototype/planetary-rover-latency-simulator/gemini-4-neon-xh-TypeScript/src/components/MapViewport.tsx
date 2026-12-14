@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   Gauge,
   Route,
+  Spline,
   Waypoints,
 } from 'lucide-react';
 import { MissionSimulation } from '../sim/engine';
@@ -31,6 +32,7 @@ import {
   MapOverlays,
   RoverViewToggles,
   TerrainProbe,
+  Vec2,
 } from '../sim/types';
 
 const ROVER_VIEW_TABS: Array<{
@@ -72,8 +74,8 @@ interface MapViewportProps {
   view: RoverViewToggles;
   onToggleView: (key: keyof RoverViewToggles) => void;
   onReturnToBase: () => void;
-  clickMode: 'append' | 'direct' | 'graph';
-  onChangeClickMode: (mode: 'append' | 'direct' | 'graph') => void;
+  clickMode: 'append' | 'direct' | 'graph' | 'bridge';
+  onChangeClickMode: (mode: 'append' | 'direct' | 'graph' | 'bridge') => void;
   targetMaxSpeed: number;
   onChangeTargetMaxSpeed: (speed: number) => void;
   onHoverProbe: (probe: TerrainProbe | null) => void;
@@ -113,6 +115,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     y: number;
     edgeId: number;
   } | null>(null);
+  const [bridgeCursor, setBridgeCursor] = useState<Vec2 | null>(null);
   const lastDragSendMsRef = useRef<number>(0);
 
   // Keep latest props in refs so 60fps canvas loop doesn't tear down on prop change
@@ -132,6 +135,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   draggingGraphNodeRef.current = draggingGraphNodeId;
   const graphInsertPreviewRef = useRef(graphInsertPreviewPt);
   graphInsertPreviewRef.current = graphInsertPreviewPt;
+  const bridgeCursorRef = useRef(bridgeCursor);
+  bridgeCursorRef.current = bridgeCursor;
 
   // Bake static layers whenever planet seed changes
   useEffect(() => {
@@ -193,6 +198,16 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     const pos = clientToMap(e.clientX, e.clientY);
     if (!pos) return;
     const sim = simRef.current;
+
+    // Bridge mode: pick two net nodes to join with an explicit planned edge
+    if (clickMode === 'bridge') {
+      if (e.button === 2) {
+        sim.graphBridgeCancel();
+      } else if (e.button === 0) {
+        sim.graphBridgeClick(pos.x, pos.y);
+      }
+      return;
+    }
 
     // Graph mode: the click edits the net, never the waypoint list
     if (clickMode === 'graph') {
@@ -261,6 +276,11 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     setHoverProbe(probe);
     onHoverProbe(probe);
 
+    if (clickMode === 'bridge') {
+      setBridgeCursor({ x: pos.x, y: pos.y });
+      return;
+    }
+
     if (clickMode === 'graph') {
       if (draggingGraphNodeId !== null) {
         const nowMs = performance.now();
@@ -320,6 +340,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
   const handlePointerLeave = () => {
     setGraphInsertPreviewPt(null);
+    setBridgeCursor(null);
     if (draggingWpId === null) {
       setHoverProbe(null);
       onHoverProbe(null);
@@ -568,8 +589,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             ctx.restore();
           }
 
-          // 8c. Route net (graph mode): edges are the confirmed / planned links, nodes the junctions
-          if (clickMode === 'graph') {
+          // 8c. Route net (graph / bridge modes): edges are the confirmed / planned links, nodes the junctions
+          if (clickMode === 'graph' || clickMode === 'bridge') {
             const g = sim.graph;
             ctx.save();
             for (const id of g.edgeIdList()) {
@@ -606,8 +627,26 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               ctx.strokeStyle = isHq ? '#5eead4' : '#2dd4bf';
               ctx.stroke();
             }
+            // Bridge preview: dashed line from the picked node to the pointer
+            if (clickMode === 'bridge' && sim.bridgePendingNodeId !== null) {
+              const from = sim.graph.getOrThrowNode(sim.bridgePendingNodeId);
+              const cur = bridgeCursorRef.current;
+              ctx.beginPath();
+              ctx.moveTo(from.x * scale, from.y * scale);
+              if (cur) ctx.lineTo(cur.x * scale, cur.y * scale);
+              ctx.strokeStyle = '#2dd4bf';
+              ctx.lineWidth = 1.6;
+              ctx.setLineDash([5, 3]);
+              ctx.stroke();
+              ctx.setLineDash([]);
+              ctx.beginPath();
+              ctx.arc(from.x * scale, from.y * scale, 9, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(45, 212, 191, 0.22)';
+              ctx.fill();
+            }
+
             // Insert preview: a ghost junction on the edge under the pointer
-            const prev = graphInsertPreviewRef.current;
+            const prev = clickMode === 'graph' ? graphInsertPreviewRef.current : null;
             if (prev) {
               const px = prev.x * scale;
               const py = prev.y * scale;
@@ -789,7 +828,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             const txt =
               clickMode === 'graph'
                 ? 'STANDBY • GRAPH CLICK ROUTES VIA NET'
-                : 'STANDBY • CLICK MAP TO SEND ROUTE';
+                : clickMode === 'bridge'
+                  ? 'BRIDGE • CLICK TWO NODES TO JOIN THEM'
+                  : 'STANDBY • CLICK MAP TO SEND ROUTE';
             const tw = ctx.measureText(txt).width + 14;
             const bx = cssSide - tw - 8;
             const by = 8;
@@ -904,6 +945,18 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               <Waypoints className="h-3 w-3" />
               <span>Graph</span>
             </button>
+            <button
+              onClick={() => onChangeClickMode('bridge')}
+              title="Bridge: click two net nodes to join them with an explicit planned edge; right-click cancels"
+              className={`flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                clickMode === 'bridge'
+                  ? 'bg-teal-500/20 text-teal-300'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Spline className="h-3 w-3" />
+              <span>Bridge</span>
+            </button>
           </div>
 
           {/* Commanded Flat Speed Limit (0.2 .. 1.0 px/s) */}
@@ -999,7 +1052,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             title={
               clickMode === 'direct'
                 ? 'RETURN (direct): abort task, drive straight home'
-                : clickMode === 'graph'
+                : clickMode === 'graph' || clickMode === 'bridge'
                   ? 'RETURN (graph): replace task, drive the lowest-time net path home'
                   : 'RETURN (route): queue after the route end point, then history path home'
             }

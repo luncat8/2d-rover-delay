@@ -79,7 +79,7 @@ export function App() {
   const [simSpeed, setSimSpeed] = useState(10);
   const [paused, setPaused] = useState(false);
   const [layer, setLayer] = useState<MapLayer>('terrain');
-  const [clickMode, setClickMode] = useState<'append' | 'direct' | 'graph'>('append');
+  const [clickMode, setClickMode] = useState<'append' | 'direct' | 'graph' | 'bridge'>('append');
   const [targetMaxSpeed, setTargetMaxSpeed] = useState(1.0);
   const [rightSubTab, setRightSubTab] = useState<'light' | 'comms'>('light');
   const [hoverProbe, setHoverProbe] = useState<TerrainProbe | null>(null);
