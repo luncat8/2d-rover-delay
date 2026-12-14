@@ -13,6 +13,7 @@ export const MESSENGER_DRONE_FULL_MAP_ONE_WAY_SEC = 50;
 
 const MAP_DIAG_PX = MAP_SIZE * Math.SQRT2;
 export const SPACE_EVOLUTION_TIME_SCALE = 100;
+const SPACE_WEATHER_MAX_INDEX = 0.92;
 const SPACE_WEATHER_BLACKOUT_INDEX = 0.93;
 const SPACE_INNER_RADIUS_AU = 1;
 const SPACE_OUTER_RADIUS_AU = 3;
@@ -67,7 +68,7 @@ function spaceWeatherIndexAt(simTime: number): number {
 }
 
 function spaceWeatherFactorFromIndex(index: number): number {
-	return 1 + 4 * Math.pow(Math.min(1, index / SPACE_WEATHER_BLACKOUT_INDEX), 8);
+	return 1 + 4 * Math.pow(Math.min(1, index / SPACE_WEATHER_MAX_INDEX), 8);
 }
 
 /** Mostly clear space weather, growing to 5x immediately before the rare blackout band. */

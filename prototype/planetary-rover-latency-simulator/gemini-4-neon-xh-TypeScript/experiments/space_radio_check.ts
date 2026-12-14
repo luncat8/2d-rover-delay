@@ -34,6 +34,7 @@ let minimumWeather = Infinity;
 let maximumWeather = 0;
 let maximumAvailableWeather = 0;
 let highWeatherSamples = 0;
+let connectedFiveX = false;
 let blackouts = 0;
 const samples = 100000;
 const horizonSec = 500 * 900 * SPACE_EVOLUTION_TIME_SCALE;
@@ -47,6 +48,7 @@ for (let i = 0; i < samples; i++) {
 		blackouts++;
 	} else {
 		maximumAvailableWeather = Math.max(maximumAvailableWeather, conditions.weatherFactor);
+		if (conditions.weatherFactor === 5) connectedFiveX = true;
 		if (conditions.weatherFactor >= 4.5) highWeatherSamples++;
 	}
 }
@@ -74,8 +76,8 @@ check('space_plot_one_period_after', near((plotWindow.endSec - plotNow) / SPACE_
 check('orbital_rtt_bounds', minimumRtt >= 10 && maximumRtt <= 20.001, `${minimumRtt}..${maximumRtt}`);
 check('space_weather_factor_bounds', minimumWeather >= 1 && maximumWeather <= 5.001, `${minimumWeather}..${maximumWeather}`);
 check(
-	'space_weather_bad_tail_nears_5x',
-	maximumAvailableWeather >= 4.9 && maximumAvailableWeather < 5
+	'space_weather_5x_reachable_while_connected',
+	connectedFiveX && maximumAvailableWeather === 5
 );
 check('space_weather_5x_tail_is_rare', highWeatherShare > 0 && highWeatherShare < 0.05, `${highWeatherShare}`);
 check('space_weather_blackouts_rare', blackoutShare >= 0.01 && blackoutShare <= 0.03, `${blackoutShare}`);
