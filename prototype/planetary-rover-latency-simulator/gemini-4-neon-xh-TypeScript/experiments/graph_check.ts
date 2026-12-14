@@ -61,6 +61,45 @@ function makeNet(): RouteGraph {
 	return g;
 }
 
+// --- graph-mode marker visibility ---
+{
+	const g = new RouteGraph({ x: 0, y: 0 });
+	const mid = g.addNode(40, 0);
+	const end = g.addNode(80, 0);
+	g.addEdge(g.hqNodeId, mid);
+	g.addEdge(mid, end);
+	check('straight_through_node_marker_hidden', !g.shouldDrawNodeMarker(mid));
+	check('graph_endpoints_keep_markers', g.shouldDrawNodeMarker(g.hqNodeId) && g.shouldDrawNodeMarker(end));
+}
+
+{
+	const g = new RouteGraph({ x: 0, y: 0 });
+	const turn = g.addNode(40, 0);
+	const end = g.addNode(40, 40);
+	g.addEdge(g.hqNodeId, turn);
+	g.addEdge(turn, end);
+	check('direction_change_node_marker_visible', g.shouldDrawNodeMarker(turn));
+}
+
+{
+	const g = new RouteGraph({ x: 0, y: 0 });
+	const turn = g.addNode(40, 0);
+	const smallTurn = (10 * Math.PI) / 180;
+	const end = g.addNode(40 + 40 * Math.cos(smallTurn), 40 * Math.sin(smallTurn));
+	g.addEdge(g.hqNodeId, turn);
+	g.addEdge(turn, end);
+	check('small_course_change_marker_hidden', !g.shouldDrawNodeMarker(turn));
+}
+
+{
+	const g = new RouteGraph({ x: 0, y: 0 });
+	const fork = g.addNode(40, 0);
+	g.addEdge(g.hqNodeId, fork);
+	g.addEdge(fork, g.addNode(80, 0));
+	g.addEdge(fork, g.addNode(40, 40));
+	check('fork_node_marker_visible', g.shouldDrawNodeMarker(fork));
+}
+
 // --- nearest geometry ---
 {
 	const g = makeNet();

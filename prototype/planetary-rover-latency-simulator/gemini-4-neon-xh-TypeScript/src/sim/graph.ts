@@ -48,6 +48,7 @@ const ASSUMED_SPEED_PX_PER_SEC = 1.0;
 const ENDPOINT_EPS_PX = 1e-6;
 const DEDUP_EPS_PX = 1e-6;
 const COST_EPS = 1e-9;
+const GRAPH_MARKER_MIN_TURN_RAD = Math.PI / 12;
 
 function dist(ax: number, ay: number, bx: number, by: number): number {
 	return Math.hypot(ax - bx, ay - by);
@@ -162,6 +163,58 @@ export class RouteGraph {
 			if (e.a === id || e.b === id) n++;
 		}
 		return n;
+	}
+
+	/** Keeps endpoints, forks and bends visible while straight-through degree-two nodes stay implicit. */
+	shouldDrawNodeMarker(id: number): boolean {
+		if (id === this.hqNodeId) return true;
+		const node = this.nodes.get(id);
+		if (!node) return false;
+
+		let degree = 0;
+		let firstX = 0;
+		let firstY = 0;
+		let secondX = 0;
+		let secondY = 0;
+		for (const edge of this.edges.values()) {
+			if (edge.a !== id && edge.b !== id) continue;
+			degree++;
+			if (degree > 2) return true;
+
+			let dx = 0;
+			let dy = 0;
+			if (edge.a === id) {
+				const other = this.nodes.get(edge.b)!;
+				for (let i = 0; i <= edge.mid.length; i++) {
+					const point = i < edge.mid.length ? edge.mid[i] : other;
+					dx = point.x - node.x;
+					dy = point.y - node.y;
+					if (Math.hypot(dx, dy) > ENDPOINT_EPS_PX) break;
+				}
+			} else {
+				const other = this.nodes.get(edge.a)!;
+				for (let i = edge.mid.length - 1; i >= -1; i--) {
+					const point = i >= 0 ? edge.mid[i] : other;
+					dx = point.x - node.x;
+					dy = point.y - node.y;
+					if (Math.hypot(dx, dy) > ENDPOINT_EPS_PX) break;
+				}
+			}
+
+			if (degree === 1) {
+				firstX = dx;
+				firstY = dy;
+			} else {
+				secondX = dx;
+				secondY = dy;
+			}
+		}
+		if (degree !== 2) return true;
+
+		const lengths = Math.hypot(firstX, firstY) * Math.hypot(secondX, secondY);
+		if (lengths <= ENDPOINT_EPS_PX) return true;
+		const alignment = (firstX * secondX + firstY * secondY) / lengths;
+		return alignment > -Math.cos(GRAPH_MARKER_MIN_TURN_RAD);
 	}
 
 	/** Shortest travel cost between two points on the net (vertices or edge interiors) */

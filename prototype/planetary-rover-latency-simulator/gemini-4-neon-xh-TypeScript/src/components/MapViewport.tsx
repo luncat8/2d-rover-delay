@@ -646,9 +646,10 @@ export const MapViewport: React.FC<MapViewportProps> = ({
           }
 
           // 8c. The single route net: every commanded leg and every driven trail segment lives here.
-          // Edges always show; the junction diamonds are a graph/bridge editing affordance.
+          // Graph mode marks endpoints, forks and turns; bridge mode keeps all nodes pickable.
           {
             const g = sim.graph;
+            const mode = clickModeRef.current;
             ctx.save();
             for (const id of g.edgeIdList()) {
               const edge = g.getEdge(id)!;
@@ -667,24 +668,25 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               ctx.stroke();
             }
             ctx.setLineDash([]);
-            for (const id of clickModeRef.current === 'graph' || clickModeRef.current === 'bridge'
-              ? g.nodeIdList()
-              : []) {
-              const n = g.getOrThrowNode(id);
-              const nx = n.x * scale;
-              const ny = n.y * scale;
-              const isHq = id === g.hqNodeId;
-              ctx.beginPath();
-              ctx.moveTo(nx, ny - (isHq ? 7 : 5.5));
-              ctx.lineTo(nx + (isHq ? 7 : 5.5), ny);
-              ctx.lineTo(nx, ny + (isHq ? 7 : 5.5));
-              ctx.lineTo(nx - (isHq ? 7 : 5.5), ny);
-              ctx.closePath();
-              ctx.fillStyle = isHq ? '#0f766e' : '#134e4a';
-              ctx.fill();
-              ctx.lineWidth = 1.4;
-              ctx.strokeStyle = isHq ? '#5eead4' : '#2dd4bf';
-              ctx.stroke();
+            if (mode === 'graph' || mode === 'bridge') {
+              for (const id of g.nodeIdList()) {
+                if (mode === 'graph' && !g.shouldDrawNodeMarker(id)) continue;
+                const n = g.getOrThrowNode(id);
+                const nx = n.x * scale;
+                const ny = n.y * scale;
+                const isHq = id === g.hqNodeId;
+                ctx.beginPath();
+                ctx.moveTo(nx, ny - (isHq ? 7 : 5.5));
+                ctx.lineTo(nx + (isHq ? 7 : 5.5), ny);
+                ctx.lineTo(nx, ny + (isHq ? 7 : 5.5));
+                ctx.lineTo(nx - (isHq ? 7 : 5.5), ny);
+                ctx.closePath();
+                ctx.fillStyle = isHq ? '#0f766e' : '#134e4a';
+                ctx.fill();
+                ctx.lineWidth = 1.4;
+                ctx.strokeStyle = isHq ? '#5eead4' : '#2dd4bf';
+                ctx.stroke();
+              }
             }
             // Bridge preview: dashed line from the picked node to the pointer
             if (clickModeRef.current === 'bridge' && sim.bridgePendingNodeId !== null) {

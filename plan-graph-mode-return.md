@@ -9,9 +9,11 @@ The graph is a reusable map of routes, separate from the ordered task sent to th
 
 Status: slices 1-3, bridge action and one-network merge are implemented — model/geometry/path queries,
 Earth-known route compilation and graph RETURN, editable net UI, explicit Bridge, and one `RouteGraph`
-holding commanded legs, junctions and confirmed trail. Screen-space node/edge picks stay constant at 260,
-512 and 1024 CSS px; a node press navigates and a drag beyond 4 CSS px moves it. Covered by
-`experiments/graph_check.ts` and `experiments/graph_engine_check.ts`. Manual review remains.
+holding commanded legs, junctions and confirmed trail. Graph mode marks endpoints, forks and bends over
+15° but leaves straight-through degree-two nodes implicit; Bridge keeps all node markers visible for
+explicit picking. Screen-space node/edge picks stay constant at 260, 512 and 1024 CSS px; a node press navigates
+and a drag beyond 4 CSS px moves it. Covered by `experiments/graph_check.ts` and
+`experiments/graph_engine_check.ts`. Manual review remains.
 
 ## 0.9 Graph mode and route architecture
 
@@ -159,7 +161,8 @@ Add failing assertions, not just logged metrics, in targeted graph/route checks.
 - RETURN: each mode, repeated press, rover already home, missing/capped/discontinuous history,
   disconnected HQ, path over a loop, delayed telemetry, position drift, packet reorder and link loss;
   direct connectors visible and unconfirmed.
-- Manual: view/edit a branched net, preview and insert on a segment at several zoom levels, click a node
-  to navigate without moving it and drag only after a deliberate gesture, navigate from HQ and mid-edge,
-  observe distinct planned/confirmed/active routes during OWLT, clear no-path feedback, and confirm the
-  existing direct/append controls still work.
+- Manual: view/edit a branched net, preview and insert on a segment at several zoom levels, verify
+  straight degree-two nodes have no diamonds while endpoints/forks/bends do, and confirm Bridge shows all
+  pickable nodes. Click a node to navigate without moving it and drag only after a deliberate gesture,
+  navigate from HQ and mid-edge, observe distinct planned/confirmed/active routes during OWLT, clear
+  no-path feedback, and confirm the existing direct/append controls still work.
