@@ -1,166 +1,152 @@
-# Plan: route graph, point editing and RETURN
+# plan: route graph, point editing and RETURN
 
-Scope: `prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript`.
-Status: proposed design; choices below define graph routing and segment insertion. Resolve the remaining
-open decisions before implementing behavior that depends on them.
-The graph is a reusable map of routes, separate from the ordered task sent to the rover. Existing
-`append` and `direct` behavior remains unchanged unless a change is explicitly agreed.
+Scope: `prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript` only.
+Source of truth for intent: `draft/draft.md` (click to set destination, move route points, automatic send,
+rover discards old commands and keeps solved progress, RETURN home).
 
-## Agreed routing and editing behavior
-
-- A graph click away from the net creates a destination and chooses the attachment with the lowest
-  **estimated total travel time**, not necessarily the point closest to the destination. Insert a
-  junction inside a segment when needed. A click on a node or edge navigates there without a new spur.
-- If the rover is off the net, connect it directly to the nearest position on the net, inserting a
-  junction inside a segment if needed. This is an explicit planned, unconfirmed connector, not a
-  claimed driven trail. Show the connector and its estimated cost; the command takes effect on receipt.
-- Estimate travel time using only information available to Earth. Unknown ground must use an assumed
-  speed or other estimate based on known data, never hidden true terrain or future observations.
-- Insert on a segment with modifier + click and magnetic snapping to the closest point on the line.
-  Show a preview and use a screen-space hit radius. Merely hovering near a line must not silently
-  insert a point or change the ordinary click action.
-
-## Open decisions
-
-- Edits while commands are in flight: recommend graph-only edits change the Earth-side graph without
-  mutating packets already sent; an active-task edit sends a replacement using existing command
-  ordering rules. Show pending uplinks and distinguish planned from rover-reported routes.
-- Graph lifetime: recommend retaining the net during the running mission, including RETURN and STOP;
-  reset/new mission clears it. Browser reload persistence can follow separately.
-- A disconnected net may have several components, and the nearest component may not connect to HQ or
-  the destination. Decide whether the UI offers an additional direct bridge, a different component or
-  a no-path result; do not silently imply disconnected components are connected.
+The graph is a reusable map of routes, separate from the ordered task sent to the rover. `append` and
+`direct` keep their current behavior unless a change is stated below.
 
 ## 0.9 Graph mode and route architecture
 
-### Separate responsibilities
+### Click modes and net seeding
 
-- **Graph:** stable node IDs and edge IDs, coordinates and connectivity. Edges represent traversable
-  route geometry with explicit provenance/status: planned or confirmed by telemetry. A graph edge is
-  not automatically a driven trail. Record enough geometry to represent a confirmed curved path;
-  use a straight segment for an explicitly planned straight leg. Do not add a connection merely because
-  two lines cross on screen. HQ is a stable node. Define whether existing direct/append legs become
-  planned graph edges or only enter the graph after confirmation before wiring those modes in.
-- **Task:** an ordered sequence of visits, independent of graph node IDs. Each visit has its own ID:
-  the same node can occur more than once, and a return over solved nodes must not be skipped. Keep
-  IDs for unchanged outstanding visits across command revisions so delayed solved reports still work;
-  create fresh IDs for deliberate revisits. Graph edits never rewrite already transmitted payloads.
-- **Execution and knowledge:** rover executes a snapshot of ordered coordinates and visit IDs via the
-  existing command/telemetry protocol. Earth plans from reported telemetry and prediction at command
-  arrival, not `trueRover` or future telemetry. Only downlinked odometry can establish confirmed
-  travel; keep planned and confirmed knowledge visibly distinct. Resolve a clear rejoin when the
-  prediction is wrong or the rover is in motion at command arrival; do not describe prediction as the
-  actual position. Do not expose rover truth to the planner as an invisible shortcut.
-- **Planner:** a pure graph/query layer builds routes; UI and engine call it rather than implementing
-  topology or shortest-path rules themselves. Graph mutation, route finding, task compilation and
-  telemetry ingestion have named owners. Rendering reads snapshots, never changes topology. Avoid
-  graph rebuilding or search allocations in physics/render frame loops; update on edits or new data.
+- Three click modes: `append`, `direct`, `graph`. `append` and `direct` behave exactly as today.
+  Switching mode never transmits by itself; the next map click uses the selected mode.
+- The net is Earth's reusable route map. It starts empty except:
+  - a stable HQ node at the base station;
+  - a rover anchor node at the rover's reported position, added only when it is farther than
+    `MIN_SEED_SEPARATION_PX` (48 px) from HQ, joined to HQ by a planned edge.
+- Existing append/direct legs are task payloads and never enter the net. The confirmed reported trail
+  never enters the net. Net provenance is operator-planned only.
+- A graph click with no reachable attachment creates a direct planned spur from the nearest net node to
+  the destination. On a fresh net that is the rover anchor (HQ when no anchor was seeded), so the first
+  click routes from where the rover is instead of from nowhere.
 
-### Editing and geometry
+### Routing and editing behavior
 
-- Support add/remove nodes and edges and explicit insertion into an edge. Inserting on an edge uses the
-  closest point on its geometry: for each line segment clamp the perpendicular projection to its
-  endpoints, then pick the minimum distance. Reuse an endpoint when the projection lands on it; avoid
-  zero-length edges. A polyline edge is split at the projection, preserving its geometry, direction,
-  status and total cost. Stable identities and deterministic tie-breaking prevent flicker and random
-  topology changes. Treat degenerate segments explicitly.
-- Use the same nearest-geometry primitive for off-net joining and the UI's **insert into route**
-  operation, but keep their meanings separate from cost-optimized destination attachment: inserting a node on a line does not create a destination
-  or move the rover; adding a branch creates a new leg. Provide a visible modifier-held hover preview of
-  the projected position and the affected segment before insertion. Use a screen-space hit radius
-  for selecting a segment; model snapping/merging tolerance is a separate map-space policy and must not depend on zoom.
-- Deleting a node/edge or moving a node must not invent a confirmed shortcut or turn new geometry into
-  confirmed travel. Do not silently join its neighbors with a new edge; show disconnection and update
-  or invalidate affected tasks. Define explicit merge/overlap behavior before tolerance-based merging;
-  near points, overlapping edges, shared junctions, and intersecting but unconnected edges are distinct
-  cases. Keep initial exact-position deduplication separate from UI hit-testing.
-- Integrate editing with existing waypoint drag/right-click interactions without making a plain click
-  ambiguous. Label the modifier + click insertion gesture. Visualize the reusable net, selected node/edge, proposed branch and resulting route separately from the current
-  rover route and historical breadcrumb trail.
+- A graph click away from the net creates a destination node and attaches it at the lowest **estimated
+  total travel time**, not necessarily the point closest to the destination. A junction is inserted inside
+  a segment when the optimum lies there. A click on a node or edge navigates there without a new spur.
+- An off-net rover connects directly to the nearest position on the net, inserting a junction inside a
+  segment if needed. The connector is an explicit planned, unconfirmed leg, not a claimed driven trail;
+  its estimated cost is shown and the command takes effect on receipt.
+- An off-net start and goal must use at least one net edge: fly to a node, travel the net, fly to the
+  destination. A start or destination already on the net may leave or arrive directly (partial-edge
+  travel), so a route never detours to an endpoint for its own sake. Under the uniform first model an
+  interior attachment is optimal only for an on-net endpoint; richer per-class speeds later make
+  interior attachments meaningful.
+- Estimates use only information available to Earth. Unknown ground uses a stated assumed speed, never
+  hidden true terrain or future observations.
+- Insert on a segment uses modifier + click with magnetic snapping to the closest point on the line.
+  A preview is shown and the hit test uses a screen-space radius. Plain hover near a line never inserts
+  a point or changes the ordinary click action.
 
-### Routing and join
+### Graph model and geometry
 
-- Find minimum estimated-time paths on reachable edges using Dijkstra (or equivalent). The initial
-  estimate is edge length divided by a stated assumed speed for each known/planned class, with a
-  stated assumed speed for off-net legs. A uniform assumed speed is an acceptable first model; it
-  reduces to shortest distance but still produces an estimate, not a promise of actual fastest travel.
-  A future model may use only Earth-known terrain, speed, energy or RF information, including
-  direction-dependent estimates. Never query hidden ground-truth terrain to score an unknown leg.
-- For a graph click, minimize estimated total time: the off-net start connector if needed, the graph
-  route from the join to the attachment, and the new direct leg from attachment to destination. Search
-  reachable edge interiors as well as nodes; perpendicular projection alone is not always the best
-  attachment when travel through the net has a cost. Specify and test the continuous-edge optimization
-  and deterministic tie-breaking for the chosen cost model; do not approximate it silently with only
-  vertices. Split the chosen edge and add the planned branch only after choosing the route.
-- For a position on an edge, consider both endpoints with their partial-edge costs; a destination on
-  the same edge also has a direct partial-edge candidate. This applies to the start and attachment, so
-  a route does not first visit `route[0]` or unnecessarily reverse to an endpoint. Handle a rover at HQ,
-  on a node, on a segment, or on a known direct-mode leg.
-- If the rover's usable estimated position is off-net, project it to the geometrically nearest net
-  position and create a direct planned connector, inserting a node if needed. Keep that connector
-  distinct from confirmed travel and communicate that the actual rover position can differ at receipt.
-  Empty net, disconnected components and no route to HQ require an explicit result rather than a
-  fabricated graph path. Define numerical tolerances independently from rover arrival radius.
-- Updating a task mid-flight must not force travel through stale route head points. A new command
-  replaces the current task only when received; planning is based on Earth's prediction at arrival,
-  not the hidden real position. Define how the actual execution joins the intended connector when the
-  prediction differs, without exposing rover truth to Earth.
+- Owner `sim/graph.ts`: nodes `{ id, x, y }`, edges `{ id, a, b, polyline, status }` with stable ids and
+  provenance `planned` or `confirmed`. HQ is a stable node. Edge geometry is a polyline so a confirmed
+  curved path can be represented; a planned straight leg is a two-point polyline. A graph edge is not
+  automatically a driven trail, and two crossing lines do not create a connection.
+- Exact-position deduplication happens at creation only. There is no tolerance-based merging: near
+  points, overlapping edges, shared junctions and intersecting-but-unconnected edges stay distinct.
+- Deleting a node removes its incident edges and never joins the neighbours with a new edge. Moving a
+  node moves its incident edges. No edit invents confirmed travel or new connectivity.
+- Inserting on an edge splits it at the perpendicular projection clamped to the segment, then picks the
+  minimum-distance segment. The split preserves geometry, direction, status and total cost, reuses an
+  endpoint when the projection lands on it, and never creates a zero-length edge. Ties break
+  deterministically.
+- The same nearest-geometry primitive serves off-net joining and the insert-on-edge operation. UI
+  hit-testing uses a screen-space radius; snapping/merging tolerance is a separate map-space policy and
+  never depends on zoom.
+
+### Task and execution
+
+- A task is an ordered sequence of visits, independent of graph node ids. Each visit has its own id: the
+  same node may occur more than once, and a return over solved nodes is not skipped. Unchanged
+  outstanding visits keep their ids across command revisions so delayed solved reports still work;
+  deliberate revisits get fresh ids. Graph edits never rewrite an already transmitted payload.
+- A command payload is a snapshot of ordered coordinates. In-flight packets are immutable.
+- The rover executes from its **actual** position to the first payload point. Earth plans from
+  `lastReported` plus `prediction.stateAtArrival`; it never reads `trueRover` or future telemetry.
+- An off-net start projects the estimated position to the nearest net point; the payload starts at that
+  join and the connector (estimated position -> join) is drawn planned and unconfirmed. When the
+  prediction is wrong the rover simply drives from where it is to the join — no special case, and the
+  prediction is never described as the actual position.
+- Only downlinked odometry establishes confirmed travel. Planned and confirmed knowledge stay visibly
+  distinct.
+
+### Edits while a command is in flight
+
+- Net edits mutate Earth's graph only; they never alter packets already sent.
+- When an edit changes the compiled rover task, a replacement command is sent under the existing ordering
+  rules (newest id wins; a stale arrival is `SUPERSEDED`). Drag edits are throttled.
+- An edit that changes only off-route net geometry sends nothing.
+- The UI shows pending uplinks and draws planned net, active task and confirmed trail as distinct layers.
+
+### Disconnected net
+
+- The planner returns `PATH` or `NO_PATH` with a reason. `NO_PATH` logs a WARN, sends nothing and shows
+  on-map feedback.
+- A separate **bridge** action inserts an explicit planned edge between the reachable component and the
+  destination's component. It is an operator decision and renders unconfirmed.
+- An empty net, disconnected components and a missing route to HQ never fabricate a graph path.
+
+### Planner
+
+- A pure graph/query layer builds routes; UI and engine call it rather than implementing topology or
+  shortest-path rules themselves. Graph mutation, route finding, task compilation and telemetry ingestion
+  have named owners.
+- Minimum estimated-time paths use Dijkstra over edge length divided by a stated assumed speed (uniform
+  assumed speed first). The search considers reachable edge interiors as well as vertices, because the
+  perpendicular projection is not always the best attachment. Ties break deterministically.
+- Route finding never queries hidden ground truth, and never allocates in a physics/render frame loop;
+  results update on edits or new data.
 
 ## 0.10 RETURN per click mode
 
-- `direct`: preserve current behavior: abort the task by command and drive straight to HQ.
-- `append` / UI `route`: preserve the queued-return intent: finish the current route before return;
-  lowest estimated-time known path from its end to HQ may replace history retrace when graph routing
-  is available.
-  Specify whether edits, STOP, mode changes or another RETURN cancel/update the queue. Do not trigger
-  an Earth-side decision from undisclosed `trueRover` progress: the current `routeEndReached()` check
-  uses true state despite its Earth-confirmation description. Either queue the full return on the rover
-  in the command or wait for confirmed telemetry, with the latency tradeoff explicit.
-- `graph`: retain the net, replace the current task when the command reaches the rover, and navigate
-  from the usable predicted start to HQ via the lowest estimated-time eligible path. HQ is a graph
-  destination; RETURN is still a task-replacement operation, not necessarily identical to an ordinary add click.
-- A direct connector to the nearest net position is permitted as described above; show it as unconfirmed.
-  History retrace is an alternative only if continuity to both start and HQ is established. The current
-  `reportedTrail` has a 1200-point cap, joins at a nearest sample and finally appends HQ; it can lose
-  the beginning, encounter repeated crossings, or leave an unconfirmed gap. Never assert that it
-  guarantees a complete retrace. If the chosen component is disconnected from HQ, apply the agreed
-  disconnected-net policy once resolved; do not silently claim a graph path exists.
-- Repeated RETURN, delayed or reordered packets, a changed position during OWLT, link loss, and a rover
-  already at HQ must remain well-defined. The net survives return; a replacement packet gets distinct
-  visit IDs for intentional revisits and retains the existing stale-command ordering guard.
+- `direct`: abort the task by command and drive straight to HQ (unchanged).
+- `append` / UI `route`: keep the queued-return intent — finish the current route before returning; the
+  lowest estimated-time known path from its end to HQ replaces history retrace when graph routing is
+  available. Edits, STOP, mode changes or another RETURN cancel or update the queue explicitly.
+- `graph`: retain the net, replace the current task when the command reaches the rover, and navigate from
+  the usable predicted start to HQ via the lowest estimated-time eligible path. HQ is a graph
+  destination; RETURN is a task-replacement operation.
+- A direct connector to the nearest net position is permitted and shown unconfirmed. History retrace is
+  an alternative only when continuity to both start and HQ is established: the capped `reportedTrail` can
+  lose its beginning and cross itself, so it is never asserted complete.
+- Repeated RETURN, delayed or reordered packets, a changed position during OWLT, link loss and a rover
+  already at HQ stay well-defined. The net survives return; replacement packets use distinct visit ids
+  for intentional revisits and keep the stale-command ordering guard.
 
 ## Implementation slices
 
-1. Resolve the open decisions above; define explicit behaviors for mode switching,
-   graph seeding, shared-node edits and uncertain joins. Inventory existing behavior and preserve its tests.
-2. Add an independently testable graph model and geometry, split and path queries. Keep stable IDs,
-   task visit identity and graph identity separate; cover invariants before connecting the UI.
-3. Compile routes into command snapshots, using only Earth-known state, and integrate graph mode and
-   graph RETURN. Address delayed telemetry, progress reconciliation and no-path without leaking truth.
-4. Add graph/route insertion UI, previews and edit feedback. Keep current append/direct controls usable.
-5. Later: tolerance-based merging, richer cost models and session persistence, after their semantics are
-   specified. Avoid saving data without a version/reset policy.
+1. Graph model, geometry, split and path queries as an independently testable module with stable ids;
+   cover invariants before any UI.
+2. Compile routes into command snapshots from Earth-known state; wire graph mode and graph RETURN;
+   handle delayed telemetry, progress reconciliation and no-path without leaking truth.
+3. Graph/route insertion UI, previews and edit feedback; keep the append/direct controls usable.
+4. Later: tolerance-based merging, richer cost models and session persistence, after their semantics are
+   specified. No saving without a version/reset policy.
 
 ## Validation
 
-From the prototype directory: `./node_modules/.bin/tsc --noEmit`,
-`npx -y tsx experiments/route_skip_check.ts`, `npx -y tsx experiments/radio_model_check.ts`,
-`npx -y tsx experiments/packet_order_check.ts`, and `npm run build`. Add failing assertions, not just
-logged metrics, in targeted graph/route checks. Keep existing behavior checks for direct and append.
+From the prototype directory: `./node_modules/.bin/tsc --noEmit`, `npm run build`, and
+`npx -y tsx experiments/route_skip_check.ts` (existing append/direct/return behavior must stay green).
+Add failing assertions, not just logged metrics, in targeted graph/route checks.
 
 - Geometry: perpendicular projection inside/outside endpoints, zero-length segments, polyline splits,
   total length preservation, endpoint reuse, deterministic ties, screen hit radius at different zooms.
-- Topology and costs: branches, cycles, disconnected components, crossings without a junction,
-  fastest estimated attachment versus nearest projection, including an optimum inside an edge,
-  partial-edge starts/goals including same-edge routing, deterministic ties, insert/remove/move without
-  fabricating connectivity or confirmation. Changing hidden terrain alone must not change an estimate.
-- Execution: start at HQ/direct-mode leg/mid-edge, no stale-head detour; intentional repeated visits
-  are not dropped while already-solved visits in a revision still are; split/edit while a command is
-  in flight does not alter its payload. Prediction and planner never consult undisclosed truth.
+- Topology and costs: branches, cycles, disconnected components, crossings without a junction, fastest
+  estimated attachment versus nearest projection including an optimum inside an edge, partial-edge
+  starts/goals including same-edge routing, deterministic ties, insert/remove/move without fabricating
+  connectivity or confirmation. Changing hidden terrain alone must not change an estimate.
+- Execution: start at HQ / direct-mode leg / mid-edge with no stale-head detour; intentional repeated
+  visits are not dropped while already-solved visits in a revision still are; a split/edit while a
+  command is in flight does not alter its payload; the planner never consults undisclosed truth.
 - RETURN: each mode, repeated press, rover already home, missing/capped/discontinuous history,
   disconnected HQ, path over a loop, delayed telemetry, position drift, packet reorder and link loss;
-  direct connectors are visible and remain unconfirmed. Cover queued-return changes and telemetry
-  confirmation semantics.
-- Manual: view/edit a branched net, preview and insert on a segment at several zoom levels, navigate
-  from HQ and mid-edge, observe the distinct planned/confirmed/active routes during OWLT, and verify
-  clear no-path feedback and existing direct/append controls.
+  direct connectors visible and unconfirmed.
+- Manual: view/edit a branched net, preview and insert on a segment at several zoom levels, navigate from
+  HQ and mid-edge, observe distinct planned/confirmed/active routes during OWLT, clear no-path feedback,
+  and confirm the existing direct/append controls still work.
