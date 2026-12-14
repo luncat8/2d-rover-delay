@@ -7,13 +7,11 @@ rover discards old commands and keeps solved progress, RETURN home).
 The graph is a reusable map of routes, separate from the ordered task sent to the rover. `append` and
 `direct` keep their current behavior unless a change is stated below.
 
-Status: slices 1-3, the bridge action and the single-network merge are implemented — model/geometry/path
-queries, engine compilation with graph click mode and graph RETURN, the net edit UI (drag a node,
-modifier+click an edge to insert a junction with a magnetic preview, right-click to remove), a Bridge mode
-that joins two picked nodes with an explicit planned edge, and one `RouteGraph` holding commanded legs,
-graph junctions and the confirmed driven trail (net edges drawn in every click mode). Covered by
-`experiments/graph_check.ts` and `experiments/graph_engine_check.ts`. Remaining from the plan:
-zoom-level hit-radius checks and manual review.
+Status: slices 1-3, bridge action and one-network merge are implemented — model/geometry/path queries,
+Earth-known route compilation and graph RETURN, editable net UI, explicit Bridge, and one `RouteGraph`
+holding commanded legs, junctions and confirmed trail. Screen-space node/edge picks stay constant at 260,
+512 and 1024 CSS px; a node press navigates and a drag beyond 4 CSS px moves it. Covered by
+`experiments/graph_check.ts` and `experiments/graph_engine_check.ts`. Manual review remains.
 
 ## 0.9 Graph mode and route architecture
 
@@ -161,6 +159,7 @@ Add failing assertions, not just logged metrics, in targeted graph/route checks.
 - RETURN: each mode, repeated press, rover already home, missing/capped/discontinuous history,
   disconnected HQ, path over a loop, delayed telemetry, position drift, packet reorder and link loss;
   direct connectors visible and unconfirmed.
-- Manual: view/edit a branched net, preview and insert on a segment at several zoom levels, navigate from
-  HQ and mid-edge, observe distinct planned/confirmed/active routes during OWLT, clear no-path feedback,
-  and confirm the existing direct/append controls still work.
+- Manual: view/edit a branched net, preview and insert on a segment at several zoom levels, click a node
+  to navigate without moving it and drag only after a deliberate gesture, navigate from HQ and mid-edge,
+  observe distinct planned/confirmed/active routes during OWLT, clear no-path feedback, and confirm the
+  existing direct/append controls still work.

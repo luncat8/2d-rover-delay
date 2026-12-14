@@ -53,6 +53,9 @@ getObj().data().action()
 - keep this map updated when ownership changes:
 	main.js — owns boot/wiring only. edit for load order, boot, wiring.
 	ui.js — owns <ui concern>. edit for <ui changes>.
+	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/components/MapViewport.tsx — owns map rendering and pointer gestures. edit for graph hit targets, gestures and overlays.
+	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/sim/engine.ts — owns rover simulation, commands and graph task compilation. edit for graph actions, task behavior and telemetry.
+	prototype/planetary-rover-latency-simulator/gemini-4-neon-xh-TypeScript/src/sim/graphHitTesting.ts — owns screen-space graph pick radii and gesture thresholds. edit for display-size conversion.
 - new code goes to its owner, never appended "because the file is already there". no owner exists -> new file + header + map entry.
 - Keep files under ~600 lines where practical. Go beyond that only with a reason
 - moves are pure moves: contiguous ranges, snap to enclosing declarations, no behavior change.

@@ -1,3 +1,6 @@
+// owns: canvas map interaction, graph gestures and route visualization
+// edit for: pointer behavior, map overlays and hit-target feedback
+
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
   Compass,
@@ -14,6 +17,13 @@ import {
   Waypoints,
 } from 'lucide-react';
 import { MissionSimulation } from '../sim/engine';
+import {
+  cssPixelsToMapRadius,
+  GRAPH_EDGE_PICK_RADIUS_CSS_PX,
+  GRAPH_NODE_DRAG_THRESHOLD_CSS_PX,
+  GRAPH_NODE_PICK_RADIUS_CSS_PX,
+  mapDeltaExceedsCssRadius,
+} from '../sim/graphHitTesting';
 import {
   BakedMapLayers,
   bakeStaticMapLayers,
@@ -117,6 +127,8 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   } | null>(null);
   const [bridgeCursor, setBridgeCursor] = useState<Vec2 | null>(null);
   const lastDragSendMsRef = useRef<number>(0);
+  const graphDragStartRef = useRef<Vec2 | null>(null);
+  const graphDragMovedRef = useRef(false);
 
   // Keep latest props in refs so 60fps canvas loop doesn't tear down on prop change
   const layerRef = useRef(layer);
@@ -207,32 +219,41 @@ export const MapViewport: React.FC<MapViewportProps> = ({
       if (e.button === 2) {
         sim.graphBridgeCancel();
       } else if (e.button === 0) {
-        sim.graphBridgeClick(pos.x, pos.y);
+        const nodeRadiusMapPx = cssPixelsToMapRadius(
+          GRAPH_NODE_PICK_RADIUS_CSS_PX,
+          e.currentTarget.getBoundingClientRect().width
+        );
+        sim.graphBridgeClick(pos.x, pos.y, nodeRadiusMapPx);
       }
       return;
     }
 
     // Graph mode: the click edits the net, never the waypoint list
     if (clickMode === 'graph') {
+      const mapCssWidth = e.currentTarget.getBoundingClientRect().width;
+      const nodeHitRadiusMapPx = cssPixelsToMapRadius(GRAPH_NODE_PICK_RADIUS_CSS_PX, mapCssWidth);
+      const edgeHitRadiusMapPx = cssPixelsToMapRadius(GRAPH_EDGE_PICK_RADIUS_CSS_PX, mapCssWidth);
       if (e.button === 2) {
-        sim.graphRemoveNearestNode(pos.x, pos.y);
+        sim.graphRemoveNearestNode(pos.x, pos.y, nodeHitRadiusMapPx);
         return;
       }
       if (e.button !== 0) return;
       // Modifier + click inserts a junction on the hovered edge (magnetic snap)
       if (e.altKey || e.shiftKey) {
-        sim.graphInsertOnEdge(pos.x, pos.y);
+        sim.graphInsertOnEdge(pos.x, pos.y, edgeHitRadiusMapPx);
         return;
       }
-      // Grab an existing net node to move it (edges follow, task re-plans)
-      const nodeId = sim.graphNodeAt(pos.x, pos.y, (10 / Math.max(260, canvasSize)) * MAP_SIZE);
+      // A short press navigates; only a deliberate move edits the node position.
+      const nodeId = sim.graphNodeAt(pos.x, pos.y, nodeHitRadiusMapPx);
       if (nodeId !== null) {
+        graphDragStartRef.current = pos;
+        graphDragMovedRef.current = false;
         setDraggingGraphNodeId(nodeId);
         lastDragSendMsRef.current = performance.now();
         e.currentTarget.setPointerCapture(e.pointerId);
         return;
       }
-      sim.graphClick(pos.x, pos.y);
+      sim.graphClick(pos.x, pos.y, nodeHitRadiusMapPx, edgeHitRadiusMapPx);
       return;
     }
 
@@ -286,16 +307,32 @@ export const MapViewport: React.FC<MapViewportProps> = ({
 
     if (clickMode === 'graph') {
       if (draggingGraphNodeId !== null) {
+        const start = graphDragStartRef.current;
+        const mapCssWidth = e.currentTarget.getBoundingClientRect().width;
+        if (!start) return;
+        if (!graphDragMovedRef.current) {
+          graphDragMovedRef.current = mapDeltaExceedsCssRadius(
+            start,
+            pos,
+            GRAPH_NODE_DRAG_THRESHOLD_CSS_PX,
+            mapCssWidth
+          );
+          if (!graphDragMovedRef.current) return;
+        }
         const nowMs = performance.now();
         if (nowMs - lastDragSendMsRef.current >= 220) {
           sim.graphMoveNode(draggingGraphNodeId, pos.x, pos.y);
           lastDragSendMsRef.current = nowMs;
         }
       } else {
-        // On a node the click would start a drag, so no insert ghost there
-        const onNode =
-          sim.graphNodeAt(pos.x, pos.y, (10 / Math.max(260, canvasSize)) * MAP_SIZE) !== null;
-        setGraphInsertPreviewPt(onNode ? null : sim.graphInsertPreview(pos.x, pos.y));
+        // On a node the click would navigate, so no insert ghost there
+        const mapCssWidth = e.currentTarget.getBoundingClientRect().width;
+        const nodeRadiusMapPx = cssPixelsToMapRadius(GRAPH_NODE_PICK_RADIUS_CSS_PX, mapCssWidth);
+        const edgeRadiusMapPx = cssPixelsToMapRadius(GRAPH_EDGE_PICK_RADIUS_CSS_PX, mapCssWidth);
+        const onNode = sim.graphNodeAt(pos.x, pos.y, nodeRadiusMapPx) !== null;
+        setGraphInsertPreviewPt(
+          onNode ? null : sim.graphInsertPreview(pos.x, pos.y, edgeRadiusMapPx)
+        );
       }
       return;
     }
@@ -317,7 +354,22 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (draggingGraphNodeId !== null) {
       const pos = clientToMap(e.clientX, e.clientY);
-      if (pos) simRef.current.graphMoveNode(draggingGraphNodeId, pos.x, pos.y);
+      const start = graphDragStartRef.current;
+      if (pos && start) {
+        const mapCssWidth = e.currentTarget.getBoundingClientRect().width;
+        const wasDragged =
+          graphDragMovedRef.current ||
+          mapDeltaExceedsCssRadius(start, pos, GRAPH_NODE_DRAG_THRESHOLD_CSS_PX, mapCssWidth);
+        if (wasDragged) {
+          simRef.current.graphMoveNode(draggingGraphNodeId, pos.x, pos.y);
+        } else {
+          const nodeRadiusMapPx = cssPixelsToMapRadius(GRAPH_NODE_PICK_RADIUS_CSS_PX, mapCssWidth);
+          const edgeRadiusMapPx = cssPixelsToMapRadius(GRAPH_EDGE_PICK_RADIUS_CSS_PX, mapCssWidth);
+          simRef.current.graphClick(start.x, start.y, nodeRadiusMapPx, edgeRadiusMapPx);
+        }
+      }
+      graphDragStartRef.current = null;
+      graphDragMovedRef.current = false;
       setDraggingGraphNodeId(null);
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);

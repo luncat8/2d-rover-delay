@@ -1,3 +1,6 @@
+// owns: rover simulation state, command sequencing and graph task compilation
+// edit for: mission transitions, graph actions, telemetry ingestion and RETURN
+
 import {
   cloneRoverState,
   cloneWaypoints,
@@ -30,8 +33,8 @@ const MIN_CROSSING_REAL_SEC = 1;
 const PREDICTOR_DT = 0.25; // fast, high-precision forward prediction step
 /** Rover anchor closer than this to HQ is not a separate net node (avoids a degenerate seed edge) */
 const MIN_SEED_SEPARATION_PX = 16;
-/** Map-space radius for picking a net node or edge with a graph click */
-const GRAPH_HIT_PX = 8;
+/** Headless/default pick radius; the map UI supplies CSS-scaled radii. */
+const DEFAULT_GRAPH_HIT_RADIUS_MAP_PX = 8;
 /** Recompiled route points this close to the previous task keep their visit id */
 const GRAPH_ID_REUSE_PX = 3;
 /** Confirmed trail points closer than this fold into one net segment, keeping the net compact */
@@ -728,16 +731,21 @@ export class MissionSimulation {
   // --- Graph mode (route net) ---
 
   /** Graph click: navigate to a net node, to a point on an edge, or create a new destination. */
-  graphClick(x: number, y: number): void {
+  graphClick(
+    x: number,
+    y: number,
+    nodeHitRadiusMapPx = DEFAULT_GRAPH_HIT_RADIUS_MAP_PX,
+    edgeHitRadiusMapPx = DEFAULT_GRAPH_HIT_RADIUS_MAP_PX
+  ): void {
     this.bridgePendingNodeId = null;
     const start = this.prediction.stateAtArrival;
     const startPt = { x: start.x, y: start.y };
-    const nodeId = this.graphNodeAt(x, y);
+    const nodeId = this.graphNodeAt(x, y, nodeHitRadiusMapPx);
     if (nodeId !== null) {
       this.graphNavigateToNode(startPt, nodeId);
       return;
     }
-    const edgeHit = this.graph.nearestEdge(x, y, GRAPH_HIT_PX);
+    const edgeHit = this.graph.nearestEdge(x, y, edgeHitRadiusMapPx);
     if (edgeHit) {
       const result = this.graph.planRoute(startPt, { x: edgeHit.x, y: edgeHit.y });
       if (!result.ok) {
@@ -756,8 +764,12 @@ export class MissionSimulation {
   }
 
   /** Bridge action, first/second click: pick two nodes to join with an explicit planned edge. */
-  graphBridgeClick(x: number, y: number): void {
-    const nodeId = this.graphNodeAt(x, y);
+  graphBridgeClick(
+    x: number,
+    y: number,
+    nodeHitRadiusMapPx = DEFAULT_GRAPH_HIT_RADIUS_MAP_PX
+  ): void {
+    const nodeId = this.graphNodeAt(x, y, nodeHitRadiusMapPx);
     if (nodeId === null) {
       this.graphBridgeCancel();
       return;
@@ -804,14 +816,22 @@ export class MissionSimulation {
   }
 
   /** Graph edit preview: the edge point a modifier-click would insert a junction at. */
-  graphInsertPreview(x: number, y: number): { x: number; y: number; edgeId: number } | null {
-    const hit = this.graph.nearestEdge(x, y, GRAPH_HIT_PX);
+  graphInsertPreview(
+    x: number,
+    y: number,
+    edgeHitRadiusMapPx = DEFAULT_GRAPH_HIT_RADIUS_MAP_PX
+  ): { x: number; y: number; edgeId: number } | null {
+    const hit = this.graph.nearestEdge(x, y, edgeHitRadiusMapPx);
     return hit ? { x: hit.x, y: hit.y, edgeId: hit.edgeId } : null;
   }
 
   /** Graph edit: insert a junction on the nearest edge at the perpendicular projection. */
-  graphInsertOnEdge(x: number, y: number): void {
-    const hit = this.graph.nearestEdge(x, y, GRAPH_HIT_PX);
+  graphInsertOnEdge(
+    x: number,
+    y: number,
+    edgeHitRadiusMapPx = DEFAULT_GRAPH_HIT_RADIUS_MAP_PX
+  ): void {
+    const hit = this.graph.nearestEdge(x, y, edgeHitRadiusMapPx);
     if (!hit) return;
     const ins = this.graph.insertOnEdge(hit.edgeId, x, y);
     if (!ins) return;
@@ -898,8 +918,12 @@ export class MissionSimulation {
   }
 
   /** Graph edit: remove the net node nearest the click (edges incident to it go too). */
-  graphRemoveNearestNode(x: number, y: number): void {
-    const id = this.graphNodeAt(x, y);
+  graphRemoveNearestNode(
+    x: number,
+    y: number,
+    nodeHitRadiusMapPx = DEFAULT_GRAPH_HIT_RADIUS_MAP_PX
+  ): void {
+    const id = this.graphNodeAt(x, y, nodeHitRadiusMapPx);
     if (id === null) return;
     const n = this.graph.getOrThrowNode(id);
     const wasDestination = this.graphDestNodeId === id;
@@ -1006,9 +1030,13 @@ export class MissionSimulation {
     return out;
   }
 
-  /** Net node nearest a map point within a radius (screen-space hit test), or null */
-  graphNodeAt(x: number, y: number, radius: number = GRAPH_HIT_PX): number | null {
-    let best = radius;
+  /** Net node nearest a map point within a map-space radius, or null. */
+  graphNodeAt(
+    x: number,
+    y: number,
+    hitRadiusMapPx = DEFAULT_GRAPH_HIT_RADIUS_MAP_PX
+  ): number | null {
+    let best = hitRadiusMapPx;
     let bestId: number | null = null;
     for (const id of this.graph.nodeIdList()) {
       const n = this.graph.getOrThrowNode(id);

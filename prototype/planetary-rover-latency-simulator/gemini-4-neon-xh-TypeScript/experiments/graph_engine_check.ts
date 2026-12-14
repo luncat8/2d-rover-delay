@@ -1,7 +1,15 @@
-// owns: headless check that graph mode compiles net routes into command snapshots and keeps the net alive
-// edit for: graph seeding, click routing, RETURN, net lifetime, no-path
+// owns: headless checks for graph routes, gestures and command snapshots
+// edit for: graph seeding, click routing, zoom-scaled picks, RETURN and net lifetime
 
 import { MissionSimulation } from '../src/sim/engine';
+import {
+  cssPixelsToMapRadius,
+  GRAPH_EDGE_PICK_RADIUS_CSS_PX,
+  GRAPH_NODE_DRAG_THRESHOLD_CSS_PX,
+  GRAPH_NODE_PICK_RADIUS_CSS_PX,
+  mapDeltaExceedsCssRadius,
+} from '../src/sim/graphHitTesting';
+import { MAP_SIZE } from '../src/sim/types';
 
 let failures = 0;
 function check(name: string, cond: boolean, detail = ''): void {
@@ -20,6 +28,25 @@ function approx(a: number, b: number, eps = 1): boolean {
 function advance(sim: MissionSimulation, seconds: number): void {
 	const dt = 0.1;
 	for (let t = 0; t < seconds; t += dt) sim.tick(dt / sim.simSpeed);
+}
+
+function buildPickNet(sim: MissionSimulation) {
+	const hqId = sim.graph.hqNodeId;
+	const hq = sim.graph.getOrThrowNode(hqId);
+	for (const id of sim.graph.edgeIdList()) sim.graph.removeEdge(id);
+	for (const id of sim.graph.nodeIdList()) {
+		if (id !== hqId) sim.graph.removeNode(id);
+	}
+	const endX = hq.x + 180 < MAP_SIZE ? hq.x + 180 : hq.x - 180;
+	const endId = sim.graph.addNode(endX, hq.y);
+	sim.graph.addEdge(hqId, endId);
+	return {
+		hqId,
+		hq,
+		endId,
+		end: sim.graph.getOrThrowNode(endId),
+		midpoint: { x: (hq.x + endX) / 2, y: hq.y },
+	};
 }
 
 const sim = new MissionSimulation(4207);
@@ -399,6 +426,139 @@ check('route_shortened', gr.routeNodeIds.length === gr.plannedWaypoints.length);
 // a graph task replaces the append route, so the route/node mapping is dropped with it
 gr.graphClick(hq.x + 150, hq.y + 120);
 check('graph_task_clears_route_map', gr.routeNodeIds.length === 0 && gr.graphTask !== null);
+
+// --- graph pick radii and node drag threshold stay constant in CSS pixels ---
+for (const widthCssPx of [260, 512, 1024]) {
+	const nodeRadiusMapPx = cssPixelsToMapRadius(GRAPH_NODE_PICK_RADIUS_CSS_PX, widthCssPx);
+	const edgeRadiusMapPx = cssPixelsToMapRadius(GRAPH_EDGE_PICK_RADIUS_CSS_PX, widthCssPx);
+	check(
+		`node_radius_screen_${widthCssPx}`,
+		approx((nodeRadiusMapPx * widthCssPx) / MAP_SIZE, GRAPH_NODE_PICK_RADIUS_CSS_PX, 1e-6)
+	);
+	check(
+		`edge_radius_screen_${widthCssPx}`,
+		approx((edgeRadiusMapPx * widthCssPx) / MAP_SIZE, GRAPH_EDGE_PICK_RADIUS_CSS_PX, 1e-6)
+	);
+
+	const nodeSim = new MissionSimulation(4207);
+	const nodeNet = buildPickNet(nodeSim);
+	const nodeInsideMapPx = cssPixelsToMapRadius(GRAPH_NODE_PICK_RADIUS_CSS_PX - 1, widthCssPx);
+	const nodeOutsideMapPx = cssPixelsToMapRadius(GRAPH_NODE_PICK_RADIUS_CSS_PX + 1, widthCssPx);
+	check(
+		`node_pick_inside_${widthCssPx}`,
+		nodeSim.graphNodeAt(nodeNet.hq.x + nodeInsideMapPx, nodeNet.hq.y, nodeRadiusMapPx) === nodeNet.hqId
+	);
+	check(
+		`node_pick_outside_${widthCssPx}`,
+		nodeSim.graphNodeAt(nodeNet.hq.x + nodeOutsideMapPx, nodeNet.hq.y, nodeRadiusMapPx) === null
+	);
+
+	const edgeHitSim = new MissionSimulation(4207);
+	const edgeNet = buildPickNet(edgeHitSim);
+	const edgeInsideMapPx = cssPixelsToMapRadius(GRAPH_EDGE_PICK_RADIUS_CSS_PX - 1, widthCssPx);
+	edgeHitSim.graphClick(
+		edgeNet.midpoint.x,
+		edgeNet.midpoint.y + edgeInsideMapPx,
+		nodeRadiusMapPx,
+		edgeRadiusMapPx
+	);
+	check(
+		`edge_pick_inside_${widthCssPx}`,
+		edgeHitSim.graphDestPoint !== null && edgeHitSim.graphDestNodeId === null
+	);
+
+	const edgeMissSim = new MissionSimulation(4207);
+	const edgeMissNet = buildPickNet(edgeMissSim);
+	const edgeOutsideMapPx = cssPixelsToMapRadius(GRAPH_EDGE_PICK_RADIUS_CSS_PX + 1, widthCssPx);
+	edgeMissSim.graphClick(
+		edgeMissNet.midpoint.x,
+		edgeMissNet.midpoint.y + edgeOutsideMapPx,
+		nodeRadiusMapPx,
+		edgeRadiusMapPx
+	);
+	check(
+		`edge_pick_outside_${widthCssPx}`,
+		edgeMissSim.graphDestPoint === null && edgeMissSim.graphDestNodeId !== null
+	);
+
+	const insertSim = new MissionSimulation(4207);
+	const insertNet = buildPickNet(insertSim);
+	const insertNodes = insertSim.graph.nodeCount;
+	const insertEdges = insertSim.graph.edgeCount;
+	const insertInsideMapPx = cssPixelsToMapRadius(GRAPH_EDGE_PICK_RADIUS_CSS_PX - 1, widthCssPx);
+	const preview = insertSim.graphInsertPreview(
+		insertNet.midpoint.x,
+		insertNet.midpoint.y + insertInsideMapPx,
+		edgeRadiusMapPx
+	);
+	insertSim.graphInsertOnEdge(
+		insertNet.midpoint.x,
+		insertNet.midpoint.y + insertInsideMapPx,
+		edgeRadiusMapPx
+	);
+	check(`insert_preview_zoom_hit_${widthCssPx}`, preview !== null);
+	check(
+		`insert_zoom_hit_${widthCssPx}`,
+		insertSim.graph.nodeCount === insertNodes + 1 && insertSim.graph.edgeCount === insertEdges + 1
+	);
+
+	const insertMissSim = new MissionSimulation(4207);
+	const insertMissNet = buildPickNet(insertMissSim);
+	const insertMissNodes = insertMissSim.graph.nodeCount;
+	const insertMissEdges = insertMissSim.graph.edgeCount;
+	const insertOutsideMapPx = cssPixelsToMapRadius(GRAPH_EDGE_PICK_RADIUS_CSS_PX + 1, widthCssPx);
+	const missPreview = insertMissSim.graphInsertPreview(
+		insertMissNet.midpoint.x,
+		insertMissNet.midpoint.y + insertOutsideMapPx,
+		edgeRadiusMapPx
+	);
+	insertMissSim.graphInsertOnEdge(
+		insertMissNet.midpoint.x,
+		insertMissNet.midpoint.y + insertOutsideMapPx,
+		edgeRadiusMapPx
+	);
+	check(`insert_preview_zoom_miss_${widthCssPx}`, missPreview === null);
+	check(
+		`insert_zoom_miss_${widthCssPx}`,
+		insertMissSim.graph.nodeCount === insertMissNodes && insertMissSim.graph.edgeCount === insertMissEdges
+	);
+
+	const bridgeSim = new MissionSimulation(4207);
+	const bridgeNet = buildPickNet(bridgeSim);
+	bridgeSim.graphBridgeClick(bridgeNet.hq.x + nodeOutsideMapPx, bridgeNet.hq.y, nodeRadiusMapPx);
+	check(`bridge_pick_miss_${widthCssPx}`, bridgeSim.bridgePendingNodeId === null);
+	bridgeSim.graphBridgeClick(bridgeNet.hq.x + nodeInsideMapPx, bridgeNet.hq.y, nodeRadiusMapPx);
+	check(`bridge_pick_hit_${widthCssPx}`, bridgeSim.bridgePendingNodeId === bridgeNet.hqId);
+
+	const removeSim = new MissionSimulation(4207);
+	const removeNet = buildPickNet(removeSim);
+	removeSim.graphRemoveNearestNode(removeNet.end.x + nodeOutsideMapPx, removeNet.end.y, nodeRadiusMapPx);
+	check(`node_remove_miss_${widthCssPx}`, removeSim.graph.nodeIdList().includes(removeNet.endId));
+	removeSim.graphRemoveNearestNode(removeNet.end.x + nodeInsideMapPx, removeNet.end.y, nodeRadiusMapPx);
+	check(`node_remove_hit_${widthCssPx}`, !removeSim.graph.nodeIdList().includes(removeNet.endId));
+
+	const dragOrigin = { x: 0, y: 0 };
+	const belowDrag = { x: cssPixelsToMapRadius(3, widthCssPx), y: 0 };
+	const aboveDrag = { x: cssPixelsToMapRadius(5, widthCssPx), y: 0 };
+	check(
+		`drag_threshold_below_${widthCssPx}`,
+		!mapDeltaExceedsCssRadius(
+			dragOrigin,
+			belowDrag,
+			GRAPH_NODE_DRAG_THRESHOLD_CSS_PX,
+			widthCssPx
+		)
+	);
+	check(
+		`drag_threshold_above_${widthCssPx}`,
+		mapDeltaExceedsCssRadius(
+			dragOrigin,
+			aboveDrag,
+			GRAPH_NODE_DRAG_THRESHOLD_CSS_PX,
+			widthCssPx
+		)
+	);
+}
 
 console.log(`graph_engine_pass=${failures === 0}`);
 if (failures > 0) process.exit(1);
