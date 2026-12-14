@@ -2,7 +2,11 @@
 // edit for: channel availability, HOLD recovery and packet labels
 
 import { MissionSimulation } from '../src/sim/engine';
-import { getSpaceRadioOneWaySec, isSpaceLinkAvailable } from '../src/sim/radio';
+import {
+	getSpaceRadioOneWaySec,
+	isSpaceLinkAvailable,
+	SPACE_EVOLUTION_TIME_SCALE,
+} from '../src/sim/radio';
 import { getWeatherFactor, INITIAL_SIM_TIME } from '../src/sim/solar';
 
 let failures = 0;
@@ -92,7 +96,11 @@ check('forced_drone_launches_immediately', droneCommand.channel === 'DRONE' && m
 check('forced_drone_packet_is_labelled', droneCommand.requestedMode === 'DRONE' && droneCommand.transmittedAt === manualDrone.simTime);
 
 let blackoutAt = 0;
-for (let time = INITIAL_SIM_TIME; time < 5000; time += 0.1) {
+for (
+	let time = INITIAL_SIM_TIME;
+	time < 5000 * SPACE_EVOLUTION_TIME_SCALE;
+	time += 0.1 * SPACE_EVOLUTION_TIME_SCALE
+) {
 	if (!isSpaceLinkAvailable(time)) {
 		blackoutAt = time;
 		break;
@@ -107,6 +115,9 @@ heldSpace.setChannelMode('SPACE');
 const blackoutCommand = sendCommand(heldSpace);
 check('forced_space_holds_during_blackout', blackoutAt > 0 && blackoutCommand.channel === 'HOLD');
 check('forced_space_warns_during_blackout', heldSpace.commsLog.some((event) => event.kind === 'WARN' && event.message.includes('SPACE unavailable')));
+let recoveryAt = blackoutAt;
+while (!isSpaceLinkAvailable(recoveryAt)) recoveryAt += 0.1 * SPACE_EVOLUTION_TIME_SCALE;
+setSimTime(heldSpace, recoveryAt);
 heldSpace.paused = false;
 advanceReal(heldSpace, 47);
 check('forced_space_resumes_after_blackout', blackoutCommand.channel === 'SPACE' && Number.isFinite(blackoutCommand.arriveAt));

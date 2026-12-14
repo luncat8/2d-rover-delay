@@ -94,14 +94,15 @@ Draft: animate HQ→rover, rover→HQ, and rover reports at ~1/4 s to show the l
 
 - Planet-planet round trip per `prototype/space-latency/conclusion.md`: `roundTripAt(t)` uses rA = 1 AU,
   rB = 3 AU, outer period = 60 s, inner period = `60 * (1/3)^1.5` s and `signalSpeed = 0.4 AU/s`.
-  Separation 2..4 AU gives RTT 10..20 s; each packet freezes the weathered RTT at send time. Planets
-  are not drawn — accepted simplification for this game mode (conclusion.md).
-- Space weather uses a deterministic blend of slow sines, remapped to 1..5× by an eighth-power curve.
-  The top ~7% of the weather index is a no-signal blackout (~2% of simulated time); total RTT is
-  `Infinity` while blacked out, otherwise `planetRtt * weatherFactor`.
+  Orbital phases are sampled at `simTime / 100`, slowing separation changes by 100× without changing
+  the 10..20 s geometric RTT. Each packet freezes the weathered RTT at send time. Planets are not drawn —
+  accepted simplification for this game mode (conclusion.md).
+- Space weather uses the same 100× time scale and a deterministic blend of slow sines, remapped to 1..5×
+  by an eighth-power curve. The top ~7% of the weather index is a no-signal blackout (~2% of simulated
+  time); total RTT is `Infinity` while blacked out, otherwise `planetRtt * weatherFactor`.
 - Plot per conclusion.md: one shared chart samples the 10..20 s planet-only RTT and the weathered
-  total RTT (0..100 s; blackout gaps). Buttons focus either series; when SPACE is the selected/most
-  recent active channel, the weathered series is highlighted.
+  total RTT (0..100 s; blackout gaps) over ±12,000 simulation seconds. Buttons focus either series; when
+  SPACE is the selected/most recent active channel, the weathered series is highlighted.
 
 ## 0.8 channel selection
 

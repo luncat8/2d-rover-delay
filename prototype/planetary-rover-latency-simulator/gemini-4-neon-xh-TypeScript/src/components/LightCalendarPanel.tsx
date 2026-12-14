@@ -10,7 +10,7 @@ import {
   sampleSolLightCurve,
   SOL_DURATION_SEC,
 } from '../sim/solar';
-import { sampleSpaceRadioSeries } from '../sim/radio';
+import { sampleSpaceRadioSeries, SPACE_EVOLUTION_TIME_SCALE } from '../sim/radio';
 
 interface LightCalendarPanelProps {
   simTime: number;
@@ -53,8 +53,9 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
     [activeSol, baseRttSec]
   );
   const [spaceSeriesFocus, setSpaceSeriesFocus] = useState<'PLANET' | 'WEATHERED'>('PLANET');
-  const spaceWindowStart = Math.max(0, simTime - 120);
-  const spaceWindowEnd = simTime + 120;
+  const spaceWindowHalfSpan = 120 * SPACE_EVOLUTION_TIME_SCALE;
+  const spaceWindowStart = simTime - spaceWindowHalfSpan;
+  const spaceWindowEnd = simTime + spaceWindowHalfSpan;
   const spaceSeries = useMemo(
     () => sampleSpaceRadioSeries(spaceWindowStart, spaceWindowEnd, 120),
     [spaceWindowStart, spaceWindowEnd]
@@ -185,9 +186,9 @@ export const LightCalendarPanel: React.FC<LightCalendarPanelProps> = ({
           <path d={planetRttPath} fill="none" stroke="#38bdf8" strokeWidth={planetFocused ? 2 : 1.1} opacity={planetOpacity} />
           <path d={weatheredRttPath} fill="none" stroke="#c084fc" strokeWidth={spaceActive ? 2.5 : weatherFocused ? 2 : 1.1} opacity={weatherOpacity} />
           <line x1={nowSpaceX} x2={nowSpaceX} y1={spacePadT} y2={spacePadT + spacePlotH} stroke="#e2e8f0" strokeDasharray="2 2" opacity="0.8" />
-          <text x={spacePadL} y={spaceH - 4} fill="#64748b" fontSize="8">−120s</text>
+          <text x={spacePadL} y={spaceH - 4} fill="#64748b" fontSize="8">−12,000s</text>
           <text x={nowSpaceX} y={spaceH - 4} textAnchor="middle" fill="#e2e8f0" fontSize="8">NOW</text>
-          <text x={spacePadL + spacePlotW} y={spaceH - 4} textAnchor="end" fill="#64748b" fontSize="8">+120s</text>
+          <text x={spacePadL + spacePlotW} y={spaceH - 4} textAnchor="end" fill="#64748b" fontSize="8">+12,000s</text>
         </svg>
         <div className="mt-1 flex items-center justify-between font-mono text-[9px] text-slate-500">
           <span><span className="text-sky-400">━</span> PLANET-PLANET {spacePlanetRttSec.toFixed(1)}s</span>

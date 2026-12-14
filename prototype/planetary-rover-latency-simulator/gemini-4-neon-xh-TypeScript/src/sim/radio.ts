@@ -12,6 +12,7 @@ export const DB_PER_OBSTACLE_DOUBLING = 12;
 export const MESSENGER_DRONE_FULL_MAP_ONE_WAY_SEC = 50;
 
 const MAP_DIAG_PX = MAP_SIZE * Math.SQRT2;
+export const SPACE_EVOLUTION_TIME_SCALE = 100;
 const SPACE_WEATHER_BLACKOUT_INDEX = 0.93;
 const SPACE_INNER_RADIUS_AU = 1;
 const SPACE_OUTER_RADIUS_AU = 3;
@@ -40,10 +41,11 @@ export function getDirectOwltSec(distPx: number, weatherFactor: number, reliefLo
 	);
 }
 
-/** Planet-to-planet round trip for the 1 AU / 3 AU game orbits (conclusion.md). */
+/** Planet-to-planet round trip; orbital separation evolves 100x slower than mission time. */
 export function roundTripAt(simTime: number): number {
-	const innerAngle = (2 * Math.PI * simTime) / SPACE_INNER_PERIOD_SEC;
-	const outerAngle = (2 * Math.PI * simTime) / SPACE_OUTER_PERIOD_SEC;
+	const spaceTime = simTime / SPACE_EVOLUTION_TIME_SCALE;
+	const innerAngle = (2 * Math.PI * spaceTime) / SPACE_INNER_PERIOD_SEC;
+	const outerAngle = (2 * Math.PI * spaceTime) / SPACE_OUTER_PERIOD_SEC;
 	const separationAu = Math.sqrt(
 		SPACE_INNER_RADIUS_AU ** 2 + SPACE_OUTER_RADIUS_AU ** 2 -
 			2 * SPACE_INNER_RADIUS_AU * SPACE_OUTER_RADIUS_AU * Math.cos(innerAngle - outerAngle)
@@ -52,12 +54,13 @@ export function roundTripAt(simTime: number): number {
 }
 
 function spaceWeatherIndexAt(simTime: number): number {
+	const spaceTime = simTime / SPACE_EVOLUTION_TIME_SCALE;
 	const index =
 		0.5 +
 		0.5 *
-			(0.62 * Math.sin(simTime / 257 + 0.3) +
-				0.25 * Math.sin(simTime / 83 + 2.1) +
-				0.13 * Math.sin(simTime / 29 + 4.4));
+			(0.62 * Math.sin(spaceTime / 257 + 0.3) +
+				0.25 * Math.sin(spaceTime / 83 + 2.1) +
+				0.13 * Math.sin(spaceTime / 29 + 4.4));
 	return Math.max(0, Math.min(1, index));
 }
 
