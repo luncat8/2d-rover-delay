@@ -4,9 +4,11 @@ import {
   createInitialRoverState,
   dropSolvedWaypoints,
   FLAT_MAX_ENGINE_SPEED,
+  SOLVED_MATCH_PX,
   stepRoverPhysics,
   WAYPOINT_ARRIVAL_PX,
 } from './physics';
+import { NetPoint, PlannedRoute, RouteGraph } from './graph';
 import { getWeatherFactor, INITIAL_SIM_TIME } from './solar';
 import { getDirectOwltSec, getLinkRttTrendSec, getObstacleFactor } from './radio';
 import { PlanetaryMap } from './terrain';
@@ -26,6 +28,12 @@ const HEARTBEAT_REAL_SEC = 2;
 /** Visual floor: a crossing stays on screen at least this many REAL seconds (short delays would flash sub-frame) */
 const MIN_CROSSING_REAL_SEC = 1;
 const PREDICTOR_DT = 0.25; // fast, high-precision forward prediction step
+/** Rover anchor closer than this to HQ is not a separate net node (avoids a degenerate seed edge) */
+const MIN_SEED_SEPARATION_PX = 16;
+/** Map-space radius for picking a net node or edge with a graph click */
+const GRAPH_HIT_PX = 8;
+/** Recompiled route points this close to the previous task keep their visit id */
+const GRAPH_ID_REUSE_PX = 3;
 
 export class MissionSimulation {
   map: PlanetaryMap;
@@ -49,6 +57,13 @@ export class MissionSimulation {
   /** Route (append) mode RETURN: queued until Earth confirms the plan's end point reached */
   returnQueued = false;
   targetMaxSpeed = FLAT_MAX_ENGINE_SPEED;
+
+  /** Reusable route net (graph mode); seeded with HQ and the rover anchor, survives RETURN/STOP */
+  graph: RouteGraph;
+  /** Destination node of the current graph task (null when the task targets a plain edge point) */
+  graphDestNodeId: number | null = null;
+  /** Last compiled graph task, drawn as the active route and used to keep visit ids stable */
+  graphTask: Waypoint[] | null = null;
 
   /** Uplink commands sent from Earth -> Planet */
   uplinkQueue: CommandPacket[] = [];
@@ -118,6 +133,7 @@ export class MissionSimulation {
       `Link acquired with ARES-IV near Base Relay (${Math.round(rep.distanceFromBase)}px, ${rep.measuredSignalDbm.toFixed(1)} dBm).`
     );
 
+    this.graph = this.seedGraph();
     this.prediction = this.computePrediction();
   }
 
@@ -156,6 +172,9 @@ export class MissionSimulation {
     this.roverPathSent = 0;
     this.uplinkBeacons = [];
     this.downlinkBeacons = [];
+    this.graph = this.seedGraph();
+    this.graphDestNodeId = null;
+    this.graphTask = null;
 
     this.map.recordMeasuredSignal(rep.x, rep.y, rep.measuredSignalDbm);
     this.measuredRfVersion++;
@@ -509,7 +528,11 @@ export class MissionSimulation {
    * queues the return behind the plan's end point and fires it once Earth confirms the plan empty;
    * an empty plan fires immediately via the history join below.
    */
-  commandRoverHome(mode: 'append' | 'direct' = 'append'): void {
+  commandRoverHome(mode: 'append' | 'direct' | 'graph' = 'append'): void {
+    if (mode === 'graph') {
+      this.graphReturn();
+      return;
+    }
     const home = this.map.baseStation;
     if (mode === 'direct') {
       this.returnQueued = false;
@@ -659,6 +682,137 @@ export class MissionSimulation {
   setTargetMaxSpeed(speedPxPerSec: number): void {
     this.targetMaxSpeed = Math.max(0.2, Math.min(FLAT_MAX_ENGINE_SPEED, speedPxPerSec));
     this.transmitRouteCommand(`Speed cap ${this.targetMaxSpeed.toFixed(2)} px/s`);
+  }
+
+  // --- Graph mode (route net) ---
+
+  /** Graph click: navigate to a net node, to a point on an edge, or create a new destination. */
+  graphClick(x: number, y: number): void {
+    const start = this.prediction.stateAtArrival;
+    const startPt = { x: start.x, y: start.y };
+    const nodeId = this.graphNodeAt(x, y);
+    if (nodeId !== null) {
+      this.graphNavigateToNode(startPt, nodeId);
+      return;
+    }
+    const edgeHit = this.graph.nearestEdge(x, y, GRAPH_HIT_PX);
+    if (edgeHit) {
+      const result = this.graph.planRoute(startPt, { x: edgeHit.x, y: edgeHit.y });
+      if (!result.ok) {
+        this.addEvent('WARN', `GRAPH: ${result.reason}.`);
+        return;
+      }
+      this.graphDestNodeId = null;
+      this.transmitGraphRoute(
+        result,
+        `GRAPH -> SEG (${Math.round(edgeHit.x)}, ${Math.round(edgeHit.y)})`
+      );
+      return;
+    }
+    this.graphCreateDestination(startPt, { x, y });
+  }
+
+  /** Graph RETURN: replace the task and navigate the predicted start to HQ through the net. */
+  graphReturn(): void {
+    if (this.graph.edgeCount === 0 || this.graph.nodeDegree(this.graph.hqNodeId) === 0) {
+      this.addEvent('WARN', 'GRAPH RETURN: no net route to HQ (net empty or HQ disconnected).');
+      return;
+    }
+    const start = this.prediction.stateAtArrival;
+    const startPt = { x: start.x, y: start.y };
+    const result = this.graph.planRouteToNode(startPt, this.graph.hqNodeId);
+    if (!result.ok) {
+      this.addEvent('WARN', `GRAPH RETURN: ${result.reason}.`);
+      return;
+    }
+    this.graphDestNodeId = null;
+    this.transmitGraphRoute(result, 'GRAPH RETURN via net -> BASE');
+  }
+
+  private graphCreateDestination(startPt: Vec2, dest: Vec2): void {
+    const result = this.graph.planRoute(startPt, dest);
+    if (!result.ok) {
+      this.addEvent('WARN', `GRAPH: ${result.reason}.`);
+      return;
+    }
+    const attachId = this.materializeNetPoint(result.attachment);
+    const destId = this.graph.addNode(dest.x, dest.y);
+    this.graph.addEdge(attachId, destId);
+    this.graphDestNodeId = destId;
+    this.transmitGraphRoute(
+      result,
+      `GRAPH ${this.graph.edgeCount} edges -> DEST (${Math.round(dest.x)}, ${Math.round(dest.y)})`
+    );
+  }
+
+  private graphNavigateToNode(startPt: Vec2, nodeId: number): void {
+    const result = this.graph.planRouteToNode(startPt, nodeId);
+    if (!result.ok) {
+      this.addEvent('WARN', `GRAPH: ${result.reason}.`);
+      return;
+    }
+    this.graphDestNodeId = nodeId;
+    const n = this.graph.getOrThrowNode(nodeId);
+    this.transmitGraphRoute(result, `GRAPH -> NODE (${Math.round(n.x)}, ${Math.round(n.y)})`);
+  }
+
+  /** A planned attachment on an edge interior becomes a real junction node */
+  private materializeNetPoint(p: NetPoint): number {
+    if (p.kind === 'node') return p.nodeId;
+    const ins = this.graph.insertOnEdge(p.edgeId, p.x, p.y);
+    return ins ? ins.nodeId : this.graph.getEdge(p.edgeId)!.a;
+  }
+
+  /** Compile a planned route into a command snapshot; the rover starts from its actual position. */
+  private transmitGraphRoute(result: PlannedRoute, label: string): void {
+    const payload = this.compileGraphWaypoints(result.points.slice(1), this.graphTask);
+    this.graphTask = payload;
+    this.transmitRouteCommand(label, payload);
+  }
+
+  /**
+   * Points unchanged from the previous task keep their visit id so a delayed solved report still skips
+   * them; a point matching a reported-solved position is a deliberate revisit and gets a fresh id.
+   */
+  private compileGraphWaypoints(points: Vec2[], previous: Waypoint[] | null): Waypoint[] {
+    const solved = this.lastReported.solvedWaypoints;
+    const out: Waypoint[] = [];
+    for (const pt of points) {
+      const x = Math.max(6, Math.min(505, Math.round(pt.x)));
+      const y = Math.max(6, Math.min(505, Math.round(pt.y)));
+      const prev = previous
+        ? previous.find((w) => Math.hypot(w.x - x, w.y - y) <= GRAPH_ID_REUSE_PX)
+        : undefined;
+      const revisit = solved.some((s) => Math.hypot(s.x - x, s.y - y) <= SOLVED_MATCH_PX);
+      out.push({ id: prev && !revisit ? prev.id : this.nextWaypointId++, x, y });
+    }
+    return out;
+  }
+
+  private graphNodeAt(x: number, y: number): number | null {
+    let best = GRAPH_HIT_PX;
+    let bestId: number | null = null;
+    for (const id of this.graph.nodeIdList()) {
+      const n = this.graph.getOrThrowNode(id);
+      const d = Math.hypot(n.x - x, n.y - y);
+      if (d < best) {
+        best = d;
+        bestId = id;
+      }
+    }
+    return bestId;
+  }
+
+  /** Net seed: HQ plus a rover anchor when it is far enough away, joined by a planned edge. */
+  private seedGraph(): RouteGraph {
+    const g = new RouteGraph(this.map.baseStation);
+    const anchor = this.lastReported;
+    const hq = this.map.baseStation;
+    if (Math.hypot(anchor.x - hq.x, anchor.y - hq.y) > MIN_SEED_SEPARATION_PX) {
+      const anchorId = g.addNode(anchor.x, anchor.y);
+      g.addEdge(g.hqNodeId, anchorId);
+    }
+    return g;
   }
 
   /** Internal helper to package & transmit a route immediately (defaults to the operator's plan) */

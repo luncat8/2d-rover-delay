@@ -16,7 +16,7 @@ The graph is a reusable map of routes, separate from the ordered task sent to th
 - The net is Earth's reusable route map. It starts empty except:
   - a stable HQ node at the base station;
   - a rover anchor node at the rover's reported position, added only when it is farther than
-    `MIN_SEED_SEPARATION_PX` (48 px) from HQ, joined to HQ by a planned edge.
+    `MIN_SEED_SEPARATION_PX` (16 px) from HQ, joined to HQ by a planned edge.
 - Existing append/direct legs are task payloads and never enter the net. The confirmed reported trail
   never enters the net. Net provenance is operator-planned only.
 - A graph click with no reachable attachment creates a direct planned spur from the nearest net node to

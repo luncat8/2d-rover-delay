@@ -43,7 +43,7 @@ export function cloneRoverState(s: RoverState): RoverState {
 /** Points are append-only; must cover a full history-trail RETURN (~1200 pts) so every point can confirm */
 const MAX_SOLVED_POINTS = 2048;
 /** A commanded point this close to the solved one is the same goal, not a new destination */
-const SOLVED_MATCH_PX = 2.5;
+export const SOLVED_MATCH_PX = 2.5;
 
 function markSolved(state: RoverState, wp: Waypoint): void {
   state.solvedWaypoints = [...state.solvedWaypoints, { id: wp.id, x: wp.x, y: wp.y }];

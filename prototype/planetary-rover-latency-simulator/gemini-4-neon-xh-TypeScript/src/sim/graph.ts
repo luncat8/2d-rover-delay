@@ -151,6 +151,31 @@ export class RouteGraph {
 		return [...this.nodes.keys()];
 	}
 
+	edgeIdList(): number[] {
+		return [...this.edges.keys()];
+	}
+
+	/** Number of edges incident to a node; 0 means it is isolated */
+	nodeDegree(id: number): number {
+		let n = 0;
+		for (const e of this.edges.values()) {
+			if (e.a === id || e.b === id) n++;
+		}
+		return n;
+	}
+
+	/** Nearest edge to a point within a map-space radius, or null */
+	nearestEdge(x: number, y: number, radius: number): { edgeId: number; x: number; y: number; dist: number } | null {
+		let best: { edgeId: number; x: number; y: number; dist: number } | null = null;
+		for (const id of this.edges.keys()) {
+			const near = this.nearestOnEdge(id, x, y);
+			if (near && near.dist <= radius && (!best || near.dist < best.dist - COST_EPS)) {
+				best = { edgeId: id, x: near.x, y: near.y, dist: near.dist };
+			}
+		}
+		return best;
+	}
+
 	getEdge(id: number): GraphEdge | undefined {
 		return this.edges.get(id);
 	}
@@ -518,8 +543,11 @@ export class RouteGraph {
 		return this.planOffNet(start, goal);
 	 }
 
-	/** Route to an existing net node (a click on a node); unreachable nodes are an explicit no-path */
-	planRouteToNode(start: Vec2, goalNodeId: number): PlannedRoute | NoPath {
+	/**
+	 * Route to an existing net node (a click on a node). An off-net start must travel at least one net
+	 * edge; unreachable nodes are an explicit no-path.
+	 */
+	planRouteToNode(start: Vec2, goalNodeId: number, requireNetTravel = true): PlannedRoute | NoPath {
 		const goal = this.nodePoint(goalNodeId);
 		const sOn = this.netPointAt(start);
 		if (sOn) {
@@ -532,7 +560,7 @@ export class RouteGraph {
 		for (const id of this.nodes.keys()) {
 			const n = this.getOrThrowNode(id);
 			const d = this.dijkstra(new Map([[id, 0]])).dist.get(goalNodeId);
-			if (d === undefined) continue;
+			if (d === undefined || (requireNetTravel && d <= COST_EPS)) continue;
 			const c = this.cost(dist(start.x, start.y, n.x, n.y)) + d;
 			if (c < best - COST_EPS) {
 				best = c;

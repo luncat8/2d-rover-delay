@@ -1,0 +1,130 @@
+// owns: headless check that graph mode compiles net routes into command snapshots and keeps the net alive
+// edit for: graph seeding, click routing, RETURN, net lifetime, no-path
+
+import { MissionSimulation } from '../src/sim/engine';
+
+let failures = 0;
+function check(name: string, cond: boolean, detail = ''): void {
+	if (cond) {
+		console.log(`ok ${name}`);
+	} else {
+		failures++;
+		console.log(`FAIL ${name} ${detail}`);
+	}
+}
+
+function approx(a: number, b: number, eps = 1): boolean {
+	return Math.abs(a - b) <= eps;
+}
+
+function advance(sim: MissionSimulation, seconds: number): void {
+	const dt = 0.1;
+	for (let t = 0; t < seconds; t += dt) sim.tick(dt / sim.simSpeed);
+}
+
+const sim = new MissionSimulation(4207);
+sim.simSpeed = 1;
+sim.targetMaxSpeed = 1.0;
+
+// --- net seed ---
+const hq = sim.map.baseStation;
+const anchorDist = Math.hypot(sim.lastReported.x - hq.x, sim.lastReported.y - hq.y);
+const seededNodes = anchorDist > 16 ? 2 : 1;
+check('seed_hq_node', sim.graph.hqNodeId === 0);
+check('seed_anchor', sim.graph.nodeCount === seededNodes, `dist=${anchorDist.toFixed(1)}`);
+check('seed_edge', sim.graph.edgeCount === (seededNodes === 2 ? 1 : 0));
+
+// --- graph click creates a destination and a planned spur ---
+const nodesBefore = sim.graph.nodeCount;
+const edgesBefore = sim.graph.edgeCount;
+const cmdsBefore = sim.commandHistory.length;
+const dest = { x: hq.x + 180, y: hq.y + 140 };
+sim.graphClick(dest.x, dest.y);
+check('click_creates_node', sim.graph.nodeCount === nodesBefore + 1);
+check('click_creates_spur', sim.graph.edgeCount === edgesBefore + 1);
+check('click_sets_dest', sim.graphDestNodeId !== null);
+check('click_transmits', sim.commandHistory.length === cmdsBefore + 1);
+const task = sim.graphTask ?? [];
+check('click_task_ends_at_dest', approx(task[task.length - 1].x, dest.x) && approx(task[task.length - 1].y, dest.y));
+check('click_label', sim.commandHistory[0].label.startsWith('GRAPH'));
+
+// --- the rover receives the snapshot and drives it ---
+advance(sim, 200);
+check('graph_cmd_received', sim.commandHistory[0].status === 'RECEIVED');
+const distAfter = Math.hypot(sim.trueRover.x - dest.x, sim.trueRover.y - dest.y);
+check('rover_drives_route', distAfter < Math.hypot(sim.lastReported.x - dest.x, sim.lastReported.y - dest.y) + 1);
+
+// --- net survives STOP and RETURN ---
+sim.clearRouteAndStop();
+check('net_survives_stop', sim.graph.nodeCount === nodesBefore + 1);
+const cmdsBeforeReturn = sim.commandHistory.length;
+sim.graphReturn();
+check('net_survives_return', sim.graph.nodeCount === nodesBefore + 1);
+check('return_transmits', sim.commandHistory.length === cmdsBeforeReturn + 1);
+const returnTask = sim.graphTask ?? [];
+check(
+	'return_ends_home',
+	approx(returnTask[returnTask.length - 1].x, hq.x) && approx(returnTask[returnTask.length - 1].y, hq.y)
+);
+
+// --- reset reseeds a fresh net ---
+sim.reset(4207);
+check(
+	'reset_reseeds',
+	sim.graph.nodeCount === seededNodes && sim.graph.edgeCount === (seededNodes === 2 ? 1 : 0)
+);
+check('reset_clears_task', sim.graphDestNodeId === null && sim.graphTask === null);
+
+// --- RETURN with HQ disconnected is an explicit no-path ---
+for (const id of [...sim.graph.edgeIdList()]) {
+	const e = sim.graph.getEdge(id)!;
+	if (e.a === sim.graph.hqNodeId || e.b === sim.graph.hqNodeId) sim.graph.removeEdge(id);
+}
+const cmdsBeforeWarn = sim.commandHistory.length;
+sim.graphReturn();
+check('return_no_path_silent', sim.commandHistory.length === cmdsBeforeWarn);
+check(
+	'return_no_path_warn',
+	sim.commsLog.some((ev) => ev.kind === 'WARN' && ev.message.includes('GRAPH RETURN'))
+);
+
+// --- clicking an existing node navigates without a new spur ---
+const g = new MissionSimulation(4207);
+const target = g.graph.nodeIdList().find((id) => id !== g.graph.hqNodeId)!;
+const tn = g.graph.getOrThrowNode(target);
+const gEdges = g.graph.edgeCount;
+g.graphClick(tn.x, tn.y);
+check('click_node_no_spur', g.graph.edgeCount === gEdges);
+check('click_node_dest', g.graphDestNodeId === target);
+
+// --- clicking an edge navigates to the edge point without a new node ---
+const g2 = new MissionSimulation(4207);
+const eid = g2.graph.edgeIdList()[0];
+const pts = g2.graph.edgePoints(g2.graph.getEdge(eid)!);
+const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+const g2Nodes = g2.graph.nodeCount;
+g2.graphClick(mid.x, mid.y);
+check('click_edge_no_node', g2.graph.nodeCount === g2Nodes && g2.graphDestNodeId === null);
+
+// --- unchanged route points keep their visit id across a re-plan ---
+const g3 = new MissionSimulation(4207);
+g3.paused = true;
+const dest3 = { x: hq.x + 120, y: hq.y + 90 };
+g3.graphClick(dest3.x, dest3.y);
+const ids1 = (g3.graphTask ?? []).map((w) => w.id);
+g3.graphClick(dest3.x, dest3.y);
+const ids2 = (g3.graphTask ?? []).map((w) => w.id);
+check('graph_id_reuse', ids1.length > 0 && JSON.stringify(ids1) === JSON.stringify(ids2));
+
+// --- an off-net rover routes through the net (at least one edge of travel) ---
+const g4 = new MissionSimulation(4207);
+g4.simSpeed = 1;
+g4.targetMaxSpeed = 1.0;
+g4.setDirectDestination(400, 400);
+advance(g4, 400);
+g4.graphClick(120, 400);
+const offTask = g4.graphTask ?? [];
+check('offnet_graph_uses_net', offTask.length >= 3, `pts=${offTask.length}`);
+
+console.log(`graph_engine_pass=${failures === 0}`);
+if (failures > 0) process.exit(1);
