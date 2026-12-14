@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   Gauge,
   Route,
+  Waypoints,
 } from 'lucide-react';
 import { MissionSimulation } from '../sim/engine';
 import {
@@ -71,8 +72,8 @@ interface MapViewportProps {
   view: RoverViewToggles;
   onToggleView: (key: keyof RoverViewToggles) => void;
   onReturnToBase: () => void;
-  clickMode: 'append' | 'direct';
-  onChangeClickMode: (mode: 'append' | 'direct') => void;
+  clickMode: 'append' | 'direct' | 'graph';
+  onChangeClickMode: (mode: 'append' | 'direct' | 'graph') => void;
   targetMaxSpeed: number;
   onChangeTargetMaxSpeed: (speed: number) => void;
   onHoverProbe: (probe: TerrainProbe | null) => void;
@@ -182,6 +183,16 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     const pos = clientToMap(e.clientX, e.clientY);
     if (!pos) return;
     const sim = simRef.current;
+
+    // Graph mode: the click edits the net, never the waypoint list
+    if (clickMode === 'graph') {
+      if (e.button === 2) {
+        sim.graphRemoveNearestNode(pos.x, pos.y);
+      } else if (e.button === 0) {
+        sim.graphClick(pos.x, pos.y);
+      }
+      return;
+    }
 
     if (e.button === 2) {
       // Right-click removes a waypoint if hovering one
@@ -505,12 +516,54 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             ctx.restore();
           }
 
+          // 8c. Route net (graph mode): edges are the confirmed / planned links, nodes the junctions
+          if (clickMode === 'graph') {
+            const g = sim.graph;
+            ctx.save();
+            for (const id of g.edgeIdList()) {
+              const edge = g.getEdge(id)!;
+              const pts = g.edgePoints(edge);
+              ctx.beginPath();
+              ctx.moveTo(pts[0].x * scale, pts[0].y * scale);
+              ctx.lineTo(pts[1].x * scale, pts[1].y * scale);
+              if (edge.status === 'confirmed') {
+                ctx.strokeStyle = 'rgba(45, 212, 191, 0.85)';
+                ctx.setLineDash([]);
+              } else {
+                ctx.strokeStyle = 'rgba(45, 212, 191, 0.45)';
+                ctx.setLineDash([4, 3]);
+              }
+              ctx.lineWidth = 2.2;
+              ctx.stroke();
+            }
+            ctx.setLineDash([]);
+            for (const id of g.nodeIdList()) {
+              const n = g.getOrThrowNode(id);
+              const nx = n.x * scale;
+              const ny = n.y * scale;
+              const isHq = id === g.hqNodeId;
+              ctx.beginPath();
+              ctx.moveTo(nx, ny - (isHq ? 7 : 5.5));
+              ctx.lineTo(nx + (isHq ? 7 : 5.5), ny);
+              ctx.lineTo(nx, ny + (isHq ? 7 : 5.5));
+              ctx.lineTo(nx - (isHq ? 7 : 5.5), ny);
+              ctx.closePath();
+              ctx.fillStyle = isHq ? '#0f766e' : '#134e4a';
+              ctx.fill();
+              ctx.lineWidth = 1.4;
+              ctx.strokeStyle = isHq ? '#5eead4' : '#2dd4bf';
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
           // 9. Operator's Planned / Transmitted Route Waypoints (Draggable!)
           const wps = sim.plannedWaypoints;
           if (wps.length > 0) {
             ctx.save();
             // Line from Predicted @ Arrival -> WP1 -> WP2 -> ...
-            ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+            ctx.strokeStyle =
+              clickMode === 'graph' ? 'rgba(94, 234, 212, 0.9)' : 'rgba(251, 191, 36, 0.85)';
             ctx.lineWidth = 1.75;
             ctx.setLineDash([6, 4]);
             ctx.beginPath();
@@ -547,10 +600,12 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               ctx.strokeStyle = isHot ? '#fef3c7' : isHazard ? '#fda4af' : '#fbbf24';
               ctx.stroke();
 
-              // Waypoint number label
-              ctx.font = '600 9px "JetBrains Mono", monospace';
-              ctx.fillStyle = '#fef3c7';
-              ctx.fillText(`W${idx + 1}`, wx + 8, wy - 5);
+              // Waypoint number label (graph mode draws the net's own node markers instead)
+              if (clickMode !== 'graph') {
+                ctx.font = '600 9px "JetBrains Mono", monospace';
+                ctx.fillStyle = '#fef3c7';
+                ctx.fillText(`W${idx + 1}`, wx + 8, wy - 5);
+              }
             });
             ctx.restore();
           }
@@ -658,7 +713,10 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             ctx.fillStyle = '#fde68a';
             ctx.fillText(txt, bx + 15, by + 14);
           } else if (sim.plannedWaypoints.length === 0 && rpt.route.length === 0) {
-            const txt = 'STANDBY • CLICK MAP TO SEND ROUTE';
+            const txt =
+              clickMode === 'graph'
+                ? 'STANDBY • GRAPH CLICK ROUTES VIA NET'
+                : 'STANDBY • CLICK MAP TO SEND ROUTE';
             const tw = ctx.measureText(txt).width + 14;
             const bx = cssSide - tw - 8;
             const by = 8;
@@ -761,6 +819,18 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               <MapPin className="h-3 w-3" />
               <span>Direct</span>
             </button>
+            <button
+              onClick={() => onChangeClickMode('graph')}
+              title="Click routes the rover through the net; right-click removes a net node"
+              className={`flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+                clickMode === 'graph'
+                  ? 'bg-teal-500/20 text-teal-300'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Waypoints className="h-3 w-3" />
+              <span>Graph</span>
+            </button>
           </div>
 
           {/* Commanded Flat Speed Limit (0.2 .. 1.0 px/s) */}
@@ -856,7 +926,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             title={
               clickMode === 'direct'
                 ? 'RETURN (direct): abort task, drive straight home'
-                : 'RETURN (route): queue after the route end point, then history path home'
+                : clickMode === 'graph'
+                  ? 'RETURN (graph): replace task, drive the lowest-time net path home'
+                  : 'RETURN (route): queue after the route end point, then history path home'
             }
             className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/12 px-2 py-1 font-mono text-[10px] font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/22"
           >

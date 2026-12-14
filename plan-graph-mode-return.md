@@ -7,6 +7,10 @@ rover discards old commands and keeps solved progress, RETURN home).
 The graph is a reusable map of routes, separate from the ordered task sent to the rover. `append` and
 `direct` keep their current behavior unless a change is stated below.
 
+Status: slice 1 (model, geometry, path queries) and slice 2 (engine compilation, graph click mode,
+graph RETURN, net lifetime) are implemented and covered by `experiments/graph_check.ts` and
+`experiments/graph_engine_check.ts`. Slice 3 (insert-on-edge UI, previews, edit feedback) remains.
+
 ## 0.9 Graph mode and route architecture
 
 ### Click modes and net seeding

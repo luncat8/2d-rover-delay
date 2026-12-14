@@ -712,6 +712,16 @@ export class MissionSimulation {
     this.graphCreateDestination(startPt, { x, y });
   }
 
+  /** Graph edit: remove the net node nearest the click (edges incident to it go too). */
+  graphRemoveNearestNode(x: number, y: number): void {
+    const id = this.graphNodeAt(x, y);
+    if (id === null) return;
+    const n = this.graph.getOrThrowNode(id);
+    this.graph.removeNode(id);
+    if (this.graphDestNodeId === id) this.graphDestNodeId = null;
+    this.addEvent('CMD', `GRAPH edit: removed node (${Math.round(n.x)}, ${Math.round(n.y)}).`);
+  }
+
   /** Graph RETURN: replace the task and navigate the predicted start to HQ through the net. */
   graphReturn(): void {
     if (this.graph.edgeCount === 0 || this.graph.nodeDegree(this.graph.hqNodeId) === 0) {

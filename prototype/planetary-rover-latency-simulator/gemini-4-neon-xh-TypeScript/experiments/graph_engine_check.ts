@@ -126,5 +126,22 @@ g4.graphClick(120, 400);
 const offTask = g4.graphTask ?? [];
 check('offnet_graph_uses_net', offTask.length >= 3, `pts=${offTask.length}`);
 
+// --- right-click removes a net node and its incident edges, never joining neighbours ---
+const g5 = new MissionSimulation(4207);
+const hubId = g5.graph.nodeIdList().find((id) => id !== g5.graph.hqNodeId)!;
+const hn = g5.graph.getOrThrowNode(hubId);
+const spur1 = g5.graph.addNode(hn.x + 40, hn.y + 20);
+const spur2 = g5.graph.addNode(hn.x + 20, hn.y + 40);
+g5.graph.addEdge(hubId, spur1);
+g5.graph.addEdge(hubId, spur2);
+const edgesBeforeRemove = g5.graph.edgeCount;
+g5.graphRemoveNearestNode(hn.x, hn.y);
+check('remove_node_edges', g5.graph.edgeCount === edgesBeforeRemove - 3);
+check('remove_node_gone', g5.graph.nodeIdList().includes(hubId) === false);
+check('remove_node_keeps_neighbours', g5.graph.nodeIdList().includes(spur1) && g5.graph.nodeIdList().includes(spur2));
+check('remove_node_no_join', g5.graph.edgeCount === 0);
+g5.graphRemoveNearestNode(hn.x, hn.y);
+check('remove_missing_node_noop', g5.graph.edgeCount === 0);
+
 console.log(`graph_engine_pass=${failures === 0}`);
 if (failures > 0) process.exit(1);

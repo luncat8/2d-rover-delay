@@ -143,7 +143,7 @@ export interface PredictionResult {
 export interface CommsEvent {
   id: number;
   simTime: number;
-  kind: 'TX_SENT' | 'RX_APPLIED' | 'RX_DISCARD' | 'WARN' | 'STOP';
+  kind: 'TX_SENT' | 'RX_APPLIED' | 'RX_DISCARD' | 'WARN' | 'STOP' | 'CMD';
   message: string;
 }
 

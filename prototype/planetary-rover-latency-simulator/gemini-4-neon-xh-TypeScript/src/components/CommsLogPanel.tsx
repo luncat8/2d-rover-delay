@@ -1,5 +1,5 @@
 import React from 'react';
-import { Radio, Send, Trash2, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Radio, Send, Trash2, CheckCircle2, AlertTriangle, Waypoints } from 'lucide-react';
 import { getSolTimeInfo } from '../sim/solar';
 import { CommandPacket, CommsEvent } from '../sim/types';
 
@@ -169,6 +169,8 @@ export const CommsLogPanel: React.FC<CommsLogPanelProps> = ({
                 <Trash2 className="mt-0.5 h-2.5 w-2.5 shrink-0 text-sky-400" />
               ) : ev.kind === 'STOP' ? (
                 <AlertTriangle className="mt-0.5 h-2.5 w-2.5 shrink-0 text-rose-400" />
+              ) : ev.kind === 'CMD' ? (
+                <Waypoints className="mt-0.5 h-2.5 w-2.5 shrink-0 text-teal-400" />
               ) : (
                 <CheckCircle2 className="mt-0.5 h-2.5 w-2.5 shrink-0 text-emerald-400" />
               );
