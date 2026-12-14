@@ -32,12 +32,15 @@ review.
 
 ### Routing and editing behavior
 
-- A graph click away from the net creates a destination node and attaches it at the lowest **estimated
-  total travel time**, not necessarily the point closest to the destination. A junction is inserted inside
-  a segment when the optimum lies there. A click on a node or edge navigates there without a new spur.
-- An off-net rover connects directly to the nearest position on the net, inserting a junction inside a
-  segment if needed. The connector is an explicit planned, unconfirmed leg, not a claimed driven trail;
-  its estimated cost is shown and the command takes effect on receipt.
+- A graph click away from the net creates a destination node and attaches it at the **closest point on
+  the net**, inserting a junction inside a segment when the projection is interior. An off-net rover joins
+  at the closest point on the net by the same rule. This supersedes the earlier "lowest estimated total
+  travel time" attachment: the operator expects a predictable snap to the nearest line, and under the
+  uniform first model the cost optimum is always a vertex, so the two rules differ exactly when the
+  closest line point is interior. A click on a node or edge navigates there without a new spur.
+- An off-net rover connects directly to the nearest position on the net (an edge interior is allowed),
+  inserting a junction inside a segment if needed. The connector is an explicit planned, unconfirmed leg,
+  not a claimed driven trail; its estimated cost is shown and the command takes effect on receipt.
 - An off-net start and goal must use at least one net edge: fly to a node, travel the net, fly to the
   destination. A start or destination already on the net may leave or arrive directly (partial-edge
   travel), so a route never detours to an endpoint for its own sake. Under the uniform first model an
@@ -104,9 +107,9 @@ review.
 - A pure graph/query layer builds routes; UI and engine call it rather than implementing topology or
   shortest-path rules themselves. Graph mutation, route finding, task compilation and telemetry ingestion
   have named owners.
-- Minimum estimated-time paths use Dijkstra over edge length divided by a stated assumed speed (uniform
-  assumed speed first). The search considers reachable edge interiors as well as vertices, because the
-  perpendicular projection is not always the best attachment. Ties break deterministically.
+- Net travel uses Dijkstra over edge length divided by a stated assumed speed (uniform assumed speed
+  first), between the two closest-point attachments. Ties break deterministically. A start and goal that
+  snap to the same net point carry no net travel, so the route then traverses one full edge instead.
 - Route finding never queries hidden ground truth, and never allocates in a physics/render frame loop;
   results update on edits or new data.
 

@@ -18,6 +18,20 @@ function approx(a: number, b: number, eps = 1e-6): boolean {
 	return Math.abs(a - b) <= eps;
 }
 
+/**
+ * Expected off-net cost under the closest-point snap: both ends join the net at their closest point and
+ * the net carries the route between them. When both snap to the same spot the net carries nothing, so the
+ * route must traverse a full edge instead (the node-pair optimum).
+ */
+function expectedOffNetCost(g: RouteGraph, s: Vec2, goal: Vec2): number {
+	const a = g.nearestOnNet(s.x, s.y);
+	const b = g.nearestOnNet(goal.x, goal.y);
+	if (!a || !b) return Infinity;
+	const nd = g.netDistance(a.point, b.point);
+	if (nd > 1e-9) return a.dist + nd + b.dist;
+	return bruteForceOffNet(g, s, goal);
+}
+
 /** Brute-force optimum for an off-net start/goal: min over node pairs of |S-X| + D(X,Y) + |Y-G| */
 function bruteForceOffNet(g: RouteGraph, s: Vec2, goal: Vec2): number {
 	let best = Infinity;
@@ -221,7 +235,7 @@ function makeNet(): RouteGraph {
 	}
 }
 
-// --- planning: fastest attachment is not the nearest node ---
+// --- planning: both ends snap to their closest point on the net ---
 {
 	const g = makeNet();
 	const a = g.addNode(0, 0);
@@ -234,11 +248,17 @@ function makeNet(): RouteGraph {
 	const s = { x: 99, y: 1 };
 	const goal = { x: 9, y: 99 };
 	const r = g.planRoute(s, goal);
-	const brute = bruteForceOffNet(g, s, goal);
-	check('offnet_matches_brute', r.ok && approx(r.cost, brute, 1e-6), `got=${r.ok ? r.cost : 'no'}`);
+	const expect = expectedOffNetCost(g, s, goal);
+	check('offnet_snaps_to_net', r.ok && approx(r.cost, expect, 1e-6), `got=${r.ok ? r.cost : 'no'} want=${expect}`);
 	if (r.ok) {
-		const joinNode = r.join.kind === 'node' ? r.join.nodeId : -1;
-		check('offnet_join_not_nearest', joinNode !== b, `join=${joinNode}`);
+		const nearS = g.nearestOnNet(s.x, s.y)!;
+		const nearG = g.nearestOnNet(goal.x, goal.y)!;
+		check('offnet_join_is_closest', approx(r.join.x, nearS.point.x) && approx(r.join.y, nearS.point.y));
+		check(
+			'offnet_attachment_is_closest',
+			approx(r.attachment.x, nearG.point.x) && approx(r.attachment.y, nearG.point.y)
+		);
+		check('offnet_join_interior', r.join.kind === 'edge', `join=${JSON.stringify(r.join)}`);
 	}
 }
 
@@ -268,10 +288,10 @@ function makeNet(): RouteGraph {
 	let allMatch = true;
 	for (const [s, goal] of samples) {
 		const r = g.planRoute(s, goal);
-		const brute = bruteForceOffNet(g, s, goal);
-		if (!r.ok || !approx(r.cost, brute, 1e-6)) allMatch = false;
+		const expect = expectedOffNetCost(g, s, goal);
+		if (!r.ok || !approx(r.cost, expect, 1e-6)) allMatch = false;
 	}
-	check('brute_force_samples', allMatch);
+	check('offnet_snap_samples', allMatch);
 }
 
 // --- connectivity ---

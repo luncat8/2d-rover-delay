@@ -324,5 +324,33 @@ check('delete_dest_silent', gd2.commandHistory.length === cmdsBeforeDel2);
 check('delete_dest_warns', gd2.commsLog.some((ev) => ev.kind === 'WARN' && ev.message.includes('destination node')));
 check('delete_dest_clears_id', gd2.graphDestNodeId === null);
 
+// --- a click beside a net line snaps to the closest point and inserts a junction there ---
+const gs = new MissionSimulation(4207);
+gs.simSpeed = 1;
+gs.targetMaxSpeed = 1.0;
+const roverId = gs.graph.nodeIdList().find((id) => id !== gs.graph.hqNodeId)!;
+const roverPt = gs.graph.getOrThrowNode(roverId);
+const clickPt = { x: roverPt.x - 31, y: roverPt.y + 28 }; // beside the seed line, off the rover's node
+const nearClick = gs.graph.nearestOnNet(clickPt.x, clickPt.y)!;
+check('snap_projection_interior', nearClick.point.kind === 'edge', JSON.stringify(nearClick.point));
+const nodesBeforeSnap = gs.graph.nodeCount;
+gs.graphClick(clickPt.x, clickPt.y);
+check('snap_adds_junction_and_dest', gs.graph.nodeCount === nodesBeforeSnap + 2);
+const destIdSnap = gs.graphDestNodeId!;
+const destSnap = gs.graph.getOrThrowNode(destIdSnap);
+const incident = gs.graph
+  .edgeIdList()
+  .map((id) => gs.graph.getEdge(id)!)
+  .find((e) => e.a === destIdSnap || e.b === destIdSnap)!;
+const junctionId = incident.a === destIdSnap ? incident.b : incident.a;
+const junction = gs.graph.getOrThrowNode(junctionId);
+check(
+	'snap_junction_at_closest_point',
+	approx(junction.x, nearClick.point.x, 0.6) && approx(junction.y, nearClick.point.y, 0.6),
+	`junction=${junction.x},${junction.y} want=${nearClick.point.x},${nearClick.point.y}`
+);
+check('snap_dest_not_on_rover', junctionId !== roverId);
+check('snap_junction_on_line', gs.graph.nearestOnNet(junction.x, junction.y)!.dist < 0.75);
+
 console.log(`graph_engine_pass=${failures === 0}`);
 if (failures > 0) process.exit(1);

@@ -164,6 +164,11 @@ export class RouteGraph {
 		return n;
 	}
 
+	/** Shortest travel cost between two points on the net (vertices or edge interiors) */
+	netDistance(p: NetPoint, q: NetPoint): number {
+		return this.netRoute(p, q).cost;
+	}
+
 	/** Nearest edge to a point within a map-space radius, or null */
 	nearestEdge(x: number, y: number, radius: number): { edgeId: number; x: number; y: number; dist: number } | null {
 		let best: { edgeId: number; x: number; y: number; dist: number } | null = null;
@@ -550,32 +555,26 @@ export class RouteGraph {
 	planRouteToNode(start: Vec2, goalNodeId: number, requireNetTravel = true): PlannedRoute | NoPath {
 		const goal = this.nodePoint(goalNodeId);
 		const sOn = this.netPointAt(start);
-		if (sOn) {
-			const route = this.netRoute(sOn, goal);
-			if (!Number.isFinite(route.cost)) return { ok: false, reason: 'no net path to node' };
-			return { ok: true, cost: route.cost, join: sOn, attachment: goal, points: route.points };
+		const near = this.nearestOnNet(start.x, start.y);
+		const join = sOn ?? (near ? near.point : null);
+		if (!join) return { ok: false, reason: 'net is empty' };
+		const route = this.netRoute(join, goal);
+		if (!Number.isFinite(route.cost)) return { ok: false, reason: 'no net path to node' };
+		// The closest net point being the goal itself means the rover is already there, not that the net is unused
+		const atGoal = join.kind === 'node' && join.nodeId === goalNodeId;
+		if (requireNetTravel && !atGoal && route.cost <= COST_EPS) {
+			return { ok: false, reason: 'no net travel to node' };
 		}
-		let best = Infinity;
-		let bestJoin = -1;
-		for (const id of this.nodes.keys()) {
-			const n = this.getOrThrowNode(id);
-			const d = this.dijkstra(new Map([[id, 0]])).dist.get(goalNodeId);
-			if (d === undefined || (requireNetTravel && d <= COST_EPS)) continue;
-			const c = this.cost(dist(start.x, start.y, n.x, n.y)) + d;
-			if (c < best - COST_EPS) {
-				best = c;
-				bestJoin = id;
-			}
-		}
-		if (bestJoin < 0) return { ok: false, reason: 'no net path to node' };
-		const d = this.dijkstra(new Map([[bestJoin, 0]]));
-		const ids = this.nodePathIds(bestJoin, goalNodeId, d.prev);
+		// On-net starts are already the first route point; an off-net start adds its connector
+		const points = sOn
+			? route.points
+			: concatDedup([{ x: start.x, y: start.y }], route.points);
 		return {
 			ok: true,
-			cost: best,
-			join: this.nodePoint(bestJoin),
+			cost: this.cost(dist(start.x, start.y, join.x, join.y)) + route.cost,
+			join,
 			attachment: goal,
-			points: [{ x: start.x, y: start.y }, ...this.expandNodePath(ids, d.prev)],
+			points,
 		};
 	}
 
@@ -602,6 +601,29 @@ export class RouteGraph {
 
 	/** Off-net start and goal: the rover must fly in, travel at least one net edge, then fly out */
 	private planOffNet(start: Vec2, goal: Vec2): PlannedRoute | NoPath {
+		const sNear = this.nearestOnNet(start.x, start.y);
+		const gNear = this.nearestOnNet(goal.x, goal.y);
+		if (!sNear || !gNear) return { ok: false, reason: 'net is empty' };
+		const route = this.netRoute(sNear.point, gNear.point);
+		if (!Number.isFinite(route.cost)) return { ok: false, reason: 'no net path' };
+		// A start and goal that snap to the same spot would only touch the net and leave: the net must carry it
+		if (route.cost > COST_EPS) {
+			return {
+				ok: true,
+				cost: this.cost(sNear.dist) + route.cost + this.cost(gNear.dist),
+				join: sNear.point,
+				attachment: gNear.point,
+				points: concatDedup(
+					concatDedup([{ x: start.x, y: start.y }], route.points),
+					[{ x: goal.x, y: goal.y }]
+				),
+			};
+		}
+		return this.planOffNetViaEdge(start, goal);
+	}
+
+	/** Fallback that traverses one full net edge when the closest-point snap carries no net travel */
+	private planOffNetViaEdge(start: Vec2, goal: Vec2): PlannedRoute | NoPath {
 		const dS = this.dijkstra(this.nodeStartCosts(start));
 		const dG = this.dijkstra(this.nodeGoalCosts(goal));
 		let best = Infinity;
@@ -654,54 +676,30 @@ export class RouteGraph {
 	}
 
 	private planFromOnNet(s: NetPoint, goal: Vec2): PlannedRoute | NoPath {
-		let best = Infinity;
-		let bestAttach: NetPoint | null = null;
-		let bestPoints: Vec2[] = [];
-		const candidates: NetPoint[] = [s];
-		for (const id of this.nodes.keys()) candidates.push(this.nodePoint(id));
-		for (const np of candidates) {
-			const route = this.netRoute(s, np);
-			if (!Number.isFinite(route.cost)) continue;
-			const c = route.cost + this.cost(dist(np.x, np.y, goal.x, goal.y));
-			if (c < best - COST_EPS) {
-				best = c;
-				bestAttach = np;
-				bestPoints = route.points;
-			}
-		}
-		if (!bestAttach) return { ok: false, reason: 'no route through the net' };
+		const near = this.nearestOnNet(goal.x, goal.y);
+		if (!near) return { ok: false, reason: 'net is empty' };
+		const route = this.netRoute(s, near.point);
+		if (!Number.isFinite(route.cost)) return { ok: false, reason: 'no route through the net' };
 		return {
 			ok: true,
-			cost: best,
+			cost: route.cost + this.cost(near.dist),
 			join: s,
-			attachment: bestAttach,
-			points: [...bestPoints, { x: goal.x, y: goal.y }],
+			attachment: near.point,
+			points: concatDedup(route.points, [{ x: goal.x, y: goal.y }]),
 		};
 	}
 
 	private planToOnNet(start: Vec2, g: NetPoint): PlannedRoute | NoPath {
-		let best = Infinity;
-		let bestJoin: NetPoint | null = null;
-		let bestPoints: Vec2[] = [];
-		const candidates: NetPoint[] = [g];
-		for (const id of this.nodes.keys()) candidates.push(this.nodePoint(id));
-		for (const np of candidates) {
-			const route = this.netRoute(np, g);
-			if (!Number.isFinite(route.cost)) continue;
-			const c = this.cost(dist(start.x, start.y, np.x, np.y)) + route.cost;
-			if (c < best - COST_EPS) {
-				best = c;
-				bestJoin = np;
-				bestPoints = route.points;
-			}
-		}
-		if (!bestJoin) return { ok: false, reason: 'no route through the net' };
+		const near = this.nearestOnNet(start.x, start.y);
+		if (!near) return { ok: false, reason: 'net is empty' };
+		const route = this.netRoute(near.point, g);
+		if (!Number.isFinite(route.cost)) return { ok: false, reason: 'no route through the net' };
 		return {
 			ok: true,
-			cost: best,
-			join: bestJoin,
+			cost: this.cost(near.dist) + route.cost,
+			join: near.point,
 			attachment: g,
-			points: [{ x: start.x, y: start.y }, ...bestPoints],
+			points: concatDedup([{ x: start.x, y: start.y }], route.points),
 		};
 	}
 
