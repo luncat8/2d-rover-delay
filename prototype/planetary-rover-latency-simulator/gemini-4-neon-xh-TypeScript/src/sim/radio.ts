@@ -66,9 +66,13 @@ function spaceWeatherIndexAt(simTime: number): number {
 	return Math.max(0, Math.min(1, index));
 }
 
-/** Mostly clear space weather, growing smoothly to 5x as the rare blackout band approaches. */
+function spaceWeatherFactorFromIndex(index: number): number {
+	return 1 + 4 * Math.pow(Math.min(1, index / SPACE_WEATHER_BLACKOUT_INDEX), 8);
+}
+
+/** Mostly clear space weather, growing to 5x immediately before the rare blackout band. */
 export function getSpaceWeatherFactor(simTime: number): number {
-	return 1 + 4 * Math.pow(spaceWeatherIndexAt(simTime), 8);
+	return spaceWeatherFactorFromIndex(spaceWeatherIndexAt(simTime));
 }
 
 export function isSpaceLinkAvailable(simTime: number): boolean {
@@ -85,7 +89,7 @@ export interface SpaceRadioConditions {
 export function getSpaceRadioConditions(simTime: number): SpaceRadioConditions {
 	const planetRttSec = roundTripAt(simTime);
 	const weatherIndex = spaceWeatherIndexAt(simTime);
-	const weatherFactor = 1 + 4 * Math.pow(weatherIndex, 8);
+	const weatherFactor = spaceWeatherFactorFromIndex(weatherIndex);
 	const available = weatherIndex < SPACE_WEATHER_BLACKOUT_INDEX;
 	return {
 		planetRttSec,

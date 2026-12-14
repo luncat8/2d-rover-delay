@@ -97,9 +97,9 @@ Draft: animate HQ→rover, rover→HQ, and rover reports at ~1/4 s to show the l
   Orbital phases are sampled at `simTime / 100`, slowing separation changes by 100× without changing
   the 10..20 s geometric RTT. Each packet freezes the weathered RTT at send time. Planets are not drawn —
   accepted simplification for this game mode (conclusion.md).
-- Space weather uses the same 100× time scale and a deterministic blend of slow sines, remapped to 1..5×
-  by an eighth-power curve. The top ~7% of the weather index is a no-signal blackout (~2% of simulated
-  time); total RTT is `Infinity` while blacked out, otherwise `planetRtt * weatherFactor`.
+- Space weather uses the same 100× time scale and a deterministic blend of slow sines. Its factor is
+  `1 + 4 * min(1, index / 0.93)^8`: 1× is common, the rare bad-weather tail approaches 5×, and
+  `index >= 0.93` cuts the link to `Infinity` (~2% of simulated time).
 - Plot per conclusion.md: one shared chart samples the 10..20 s planet-only RTT and the weathered
   total RTT (0..100 s; blackout gaps) over two synodic periods before now and one after (≈1,430
   simulation seconds per period). Buttons focus either series; when SPACE is the selected/most recent

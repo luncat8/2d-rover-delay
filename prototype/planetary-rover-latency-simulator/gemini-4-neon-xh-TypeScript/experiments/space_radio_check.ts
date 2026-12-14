@@ -32,6 +32,8 @@ let minimumRtt = Infinity;
 let maximumRtt = 0;
 let minimumWeather = Infinity;
 let maximumWeather = 0;
+let maximumAvailableWeather = 0;
+let highWeatherSamples = 0;
 let blackouts = 0;
 const samples = 100000;
 const horizonSec = 500 * 900 * SPACE_EVOLUTION_TIME_SCALE;
@@ -41,9 +43,15 @@ for (let i = 0; i < samples; i++) {
 	maximumRtt = Math.max(maximumRtt, conditions.planetRttSec);
 	minimumWeather = Math.min(minimumWeather, conditions.weatherFactor);
 	maximumWeather = Math.max(maximumWeather, conditions.weatherFactor);
-	if (!conditions.available) blackouts++;
+	if (!conditions.available) {
+		blackouts++;
+	} else {
+		maximumAvailableWeather = Math.max(maximumAvailableWeather, conditions.weatherFactor);
+		if (conditions.weatherFactor >= 4.5) highWeatherSamples++;
+	}
 }
 const blackoutShare = blackouts / samples;
+const highWeatherShare = highWeatherSamples / samples;
 const sampled = sampleSpaceRadioSeries(
 	420 * SPACE_EVOLUTION_TIME_SCALE,
 	500 * SPACE_EVOLUTION_TIME_SCALE,
@@ -65,9 +73,17 @@ check('space_plot_two_periods_before', near((plotNow - plotWindow.startSec) / SP
 check('space_plot_one_period_after', near((plotWindow.endSec - plotNow) / SPACE_SYNODIC_PERIOD_SIM_SEC, 1));
 check('orbital_rtt_bounds', minimumRtt >= 10 && maximumRtt <= 20.001, `${minimumRtt}..${maximumRtt}`);
 check('space_weather_factor_bounds', minimumWeather >= 1 && maximumWeather <= 5.001, `${minimumWeather}..${maximumWeather}`);
+check(
+	'space_weather_bad_tail_nears_5x',
+	maximumAvailableWeather >= 4.9 && maximumAvailableWeather < 5
+);
+check('space_weather_5x_tail_is_rare', highWeatherShare > 0 && highWeatherShare < 0.05, `${highWeatherShare}`);
 check('space_weather_blackouts_rare', blackoutShare >= 0.01 && blackoutShare <= 0.03, `${blackoutShare}`);
 check('space_weather_changes_100x_slower', !scaledBlackout.available && unscaledTimeStillClear);
-check('blackout_sets_infinite_delay', !scaledBlackout.available && scaledBlackout.totalRttSec === Infinity);
+check(
+	'blackout_sets_infinite_delay',
+	!scaledBlackout.available && scaledBlackout.totalRttSec === Infinity && scaledBlackout.weatherFactor === 5
+);
 check('space_conditions_repeatable', near(getSpaceWeatherFactor(1234), getSpaceWeatherFactor(1234)));
 check('weathered_rtt_multiplies_baseline', near(current.totalRttSec, current.planetRttSec * current.weatherFactor));
 check('series_marks_blackout_gaps', sampledGap);
@@ -77,7 +93,8 @@ console.log(
 	`space_time_scale=${SPACE_EVOLUTION_TIME_SCALE}x space_period=${SPACE_SYNODIC_PERIOD_SIM_SEC.toFixed(1)}s ` +
 		`space_min_rtt=${minimumRtt.toFixed(2)}s ` +
 		`space_max_rtt=${maximumRtt.toFixed(2)}s space_weather_min=${minimumWeather.toFixed(2)}x ` +
-		`space_weather_max=${maximumWeather.toFixed(2)}x space_blackout_share=${blackoutShare.toFixed(3)} ` +
+		`space_weather_max=${maximumWeather.toFixed(2)}x space_weather_45plus_share=${highWeatherShare.toFixed(3)} ` +
+		`space_blackout_share=${blackoutShare.toFixed(3)} ` +
 		`pass=${failures === 0}`
 );
 if (failures > 0) process.exit(1);
