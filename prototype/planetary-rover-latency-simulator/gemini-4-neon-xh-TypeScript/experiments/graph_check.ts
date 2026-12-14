@@ -332,5 +332,34 @@ function makeNet(): RouteGraph {
 	);
 }
 
+// --- addPath: a driven or commanded polyline folds into the net and joins it ---
+{
+	const g = makeNet();
+	const hq = g.getOrThrowNode(g.hqNodeId);
+	const end = g.addPath(
+		[
+			{ x: hq.x + 4, y: hq.y + 2 },
+			{ x: hq.x + 9, y: hq.y + 4 },
+			{ x: hq.x + 20, y: hq.y + 8 },
+		],
+		'confirmed',
+		8
+	);
+	check('addPath_joins_net', end !== null && g.canReachHq(end!));
+	check('addPath_confirms', g.edgeIdList().every((id) => g.getEdge(id)!.status === 'confirmed'));
+	check('addPath_compact', g.edgeCount <= 3, `edges=${g.edgeCount}`);
+}
+{
+	const g = makeNet();
+	const a = g.addNode(0, 0);
+	g.addEdge(g.hqNodeId, a);
+	const pts: Vec2[] = [];
+	for (let i = 0; i <= 100; i++) pts.push({ x: 200 + i * 0.5, y: 0 });
+	const end = g.addPath(pts, 'planned', 8);
+	check('addPath_folds_dense', g.edgeCount <= 24, `edges=${g.edgeCount}`);
+	check('addPath_end', end !== null && approx(g.getOrThrowNode(end!).x, 250, 0.01));
+	check('addPath_reusable', g.addPath([{ x: 250, y: 0 }], 'planned', 8) === end);
+}
+
 console.log(`graph_pass=${failures === 0}`);
 if (failures > 0) process.exit(1);

@@ -592,8 +592,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             ctx.restore();
           }
 
-          // 8c. Route net (graph / bridge modes): edges are the confirmed / planned links, nodes the junctions
-          if (clickModeRef.current === 'graph' || clickModeRef.current === 'bridge') {
+          // 8c. The single route net: every commanded leg and every driven trail segment lives here.
+          // Edges always show; the junction diamonds are a graph/bridge editing affordance.
+          {
             const g = sim.graph;
             ctx.save();
             for (const id of g.edgeIdList()) {
@@ -613,7 +614,9 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               ctx.stroke();
             }
             ctx.setLineDash([]);
-            for (const id of g.nodeIdList()) {
+            for (const id of clickModeRef.current === 'graph' || clickModeRef.current === 'bridge'
+              ? g.nodeIdList()
+              : []) {
               const n = g.getOrThrowNode(id);
               const nx = n.x * scale;
               const ny = n.y * scale;

@@ -34,6 +34,8 @@ const MIN_SEED_SEPARATION_PX = 16;
 const GRAPH_HIT_PX = 8;
 /** Recompiled route points this close to the previous task keep their visit id */
 const GRAPH_ID_REUSE_PX = 3;
+/** Confirmed trail points closer than this fold into one net segment, keeping the net compact */
+const CONFIRMED_PATH_MIN_SEG_PX = 8;
 
 export class MissionSimulation {
   map: PlanetaryMap;
@@ -68,6 +70,10 @@ export class MissionSimulation {
   bridgePendingNodeId: number | null = null;
   /** Last compiled graph task, drawn as the active route and used to keep visit ids stable */
   graphTask: Waypoint[] | null = null;
+  /** Net node backing each planned waypoint: the commanded route lives in the same net as everything else */
+  routeNodeIds: number[] = [];
+  /** How many reportedTrail points have already been folded into the net as confirmed edges */
+  private trailIngested = 0;
 
   /** Uplink commands sent from Earth -> Planet */
   uplinkQueue: CommandPacket[] = [];
@@ -181,6 +187,8 @@ export class MissionSimulation {
     this.graphDestPoint = null;
     this.graphTask = null;
     this.bridgePendingNodeId = null;
+    this.routeNodeIds = [];
+    this.trailIngested = 0;
 
     this.map.recordMeasuredSignal(rep.x, rep.y, rep.measuredSignalDbm);
     this.measuredRfVersion++;
@@ -442,6 +450,7 @@ export class MissionSimulation {
         this.lastDownlinkReceivedAt = this.simTime;
 
         // Buffered odometry first: keeps the confirmed trail dense even with a sparse heartbeat
+        let trailShifted = 0;
         for (let i = 0; i < pkt.path.length; i++) {
           const pt = pkt.path[i];
           const pathPt = this.reportedTrail[this.reportedTrail.length - 1];
@@ -454,8 +463,11 @@ export class MissionSimulation {
           });
           if (this.reportedTrail.length > 1200) {
             this.reportedTrail.shift();
+            trailShifted++;
           }
         }
+        this.trailIngested = Math.max(0, this.trailIngested - trailShifted);
+        this.ingestTrail();
 
         // Record measured RF reading into Earth's surveyed RF map (strictly delayed!)
         const changed = this.map.recordMeasuredSignal(
@@ -632,6 +644,8 @@ export class MissionSimulation {
   setDirectDestination(x: number, y: number): void {
     const cx = Math.max(6, Math.min(505, x));
     const cy = Math.max(6, Math.min(505, y));
+    const nodeId = this.joinRouteToNet(cx, cy);
+    this.routeNodeIds = [nodeId];
     this.plannedWaypoints = [{ id: this.nextWaypointId++, x: cx, y: cy }];
     this.transmitRouteCommand(`Direct target (${Math.round(cx)}, ${Math.round(cy)})`);
   }
@@ -640,6 +654,12 @@ export class MissionSimulation {
   appendWaypoint(x: number, y: number): void {
     const cx = Math.max(6, Math.min(505, x));
     const cy = Math.max(6, Math.min(505, y));
+    const prevId = this.routeNodeIds[this.routeNodeIds.length - 1] ?? null;
+    const nodeId = prevId !== null ? this.graph.addNode(cx, cy) : this.joinRouteToNet(cx, cy);
+    if (prevId !== null && !this.graph.edgeExists(prevId, nodeId)) {
+      this.graph.addEdge(prevId, nodeId);
+    }
+    this.routeNodeIds.push(nodeId);
     this.plannedWaypoints = [
       ...this.plannedWaypoints,
       { id: this.nextWaypointId++, x: cx, y: cy },
@@ -661,6 +681,10 @@ export class MissionSimulation {
       }
       return wp;
     });
+    const idx = this.plannedWaypoints.findIndex((wp) => wp.id === id);
+    if (found && idx >= 0 && this.routeNodeIds[idx] !== undefined) {
+      this.graph.moveNode(this.routeNodeIds[idx], cx, cy);
+    }
     if (found && autoSend) {
       this.transmitRouteCommand(`Moved WP -> (${Math.round(cx)}, ${Math.round(cy)})`);
     }
@@ -668,18 +692,29 @@ export class MissionSimulation {
 
   /** Delete a waypoint and auto-send updated route */
   removeWaypoint(id: number): void {
+    const idx = this.plannedWaypoints.findIndex((wp) => wp.id === id);
     const next = this.plannedWaypoints.filter((wp) => wp.id !== id);
-    if (next.length !== this.plannedWaypoints.length) {
-      this.plannedWaypoints = next;
-      this.transmitRouteCommand(
-        next.length === 0 ? 'Cleared route (STOP)' : `Removed WP (${next.length} left)`
-      );
+    if (next.length === this.plannedWaypoints.length) return;
+    if (idx >= 0) {
+      const prevId = idx > 0 ? this.routeNodeIds[idx - 1] : null;
+      const nextId = idx + 1 < this.routeNodeIds.length ? this.routeNodeIds[idx + 1] : null;
+      this.graph.removeNode(this.routeNodeIds[idx]);
+      // A route stays continuous: dropping a visit joins its neighbours, unlike a net edit
+      if (prevId !== null && nextId !== null && !this.graph.edgeExists(prevId, nextId)) {
+        this.graph.addEdge(prevId, nextId);
+      }
+      this.routeNodeIds.splice(idx, 1);
     }
+    this.plannedWaypoints = next;
+    this.transmitRouteCommand(
+      next.length === 0 ? 'Cleared route (STOP)' : `Removed WP (${next.length} left)`
+    );
   }
 
   /** Clear all waypoints and immediately send STOP command */
   clearRouteAndStop(): void {
     this.plannedWaypoints = [];
+    this.routeNodeIds = [];
     this.returnQueued = false;
     this.transmitRouteCommand('HALT / Clear route');
   }
@@ -831,6 +866,37 @@ export class MissionSimulation {
     return true;
   }
 
+  /**
+   * Add a route destination and join it to the closest point of the existing net, inserting a junction
+   * when that point is interior. Returns the node backing the destination.
+   */
+  private joinRouteToNet(x: number, y: number): number {
+    const near = this.graph.nearestOnNet(x, y);
+    const nodeId = this.graph.addNode(x, y);
+    if (near) {
+      const attachId = this.materializeNetPoint(near.point);
+      if (attachId !== nodeId && !this.graph.edgeExists(attachId, nodeId)) {
+        this.graph.addEdge(attachId, nodeId);
+      }
+    }
+    return nodeId;
+  }
+
+  /** Fold newly downlinked odometry into the net as confirmed edges, so driven paths stay connectable */
+  private ingestTrail(): void {
+    const trail = this.reportedTrail;
+    if (this.trailIngested > trail.length) this.trailIngested = trail.length;
+    if (this.trailIngested >= trail.length) return;
+    const from = this.trailIngested > 0 ? trail[this.trailIngested - 1] : null;
+    const fresh: Vec2[] = [];
+    for (let i = this.trailIngested; i < trail.length; i++) {
+      fresh.push({ x: trail[i].x, y: trail[i].y });
+    }
+    const pts = from ? [{ x: from.x, y: from.y }, ...fresh] : fresh;
+    this.graph.addPath(pts, 'confirmed', CONFIRMED_PATH_MIN_SEG_PX);
+    this.trailIngested = trail.length;
+  }
+
   /** Graph edit: remove the net node nearest the click (edges incident to it go too). */
   graphRemoveNearestNode(x: number, y: number): void {
     const id = this.graphNodeAt(x, y);
@@ -914,8 +980,10 @@ export class MissionSimulation {
     }
     this.graphTask = payload;
     // Earth's plan mirrors the transmitted task (as append/direct do) so the map draws the route and
-    // solved-point pruning can match ids
+    // solved-point pruning can match ids. A graph path lives in the net itself, so the append-route
+    // node mapping no longer applies.
     this.plannedWaypoints = payload;
+    this.routeNodeIds = [];
     this.transmitRouteCommand(label, payload);
   }
 

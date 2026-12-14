@@ -169,6 +169,46 @@ export class RouteGraph {
 		return this.netRoute(p, q).cost;
 	}
 
+	/**
+	 * Append a driven or commanded polyline to the net as nodes and edges. Points closer than `minSegPx`
+	 * to the running segment start fold into one segment, so a dense trail stays a compact network.
+	 * Coincident points reuse the existing node. Returns the node at the end of the path.
+	 */
+	addPath(points: Vec2[], status: EdgeStatus = 'planned', minSegPx = 8): number | null {
+		if (points.length === 0) return null;
+		// Join the path's start to the existing net so a driven trail becomes part of the network
+		const near = this.nearestOnNet(points[0].x, points[0].y);
+		let segStart = points[0];
+		let segStartId = this.addNode(segStart.x, segStart.y);
+		if (near && near.dist > ENDPOINT_EPS_PX) {
+			const attachId =
+				near.point.kind === 'node'
+					? near.point.nodeId
+					: this.insertOnEdge(near.point.edgeId, near.point.x, near.point.y)?.nodeId;
+			if (attachId !== undefined && attachId !== segStartId && !this.edgeExists(attachId, segStartId)) {
+				this.addEdge(attachId, segStartId, [], status);
+			}
+		}
+		for (let i = 1; i < points.length; i++) {
+			const p = points[i];
+			const last = i === points.length - 1;
+			if (!last && dist(segStart.x, segStart.y, p.x, p.y) < minSegPx) continue;
+			const id = this.addNode(p.x, p.y);
+			if (!this.edgeExists(segStartId, id)) this.addEdge(segStartId, id, [], status);
+			segStart = p;
+			segStartId = id;
+		}
+		return segStartId;
+	}
+
+	/** True when a and b are already joined, in either direction */
+	edgeExists(a: number, b: number): boolean {
+		for (const e of this.edges.values()) {
+			if ((e.a === a && e.b === b) || (e.a === b && e.b === a)) return true;
+		}
+		return false;
+	}
+
 	/** Nearest edge to a point within a map-space radius, or null */
 	nearestEdge(x: number, y: number, radius: number): { edgeId: number; x: number; y: number; dist: number } | null {
 		let best: { edgeId: number; x: number; y: number; dist: number } | null = null;

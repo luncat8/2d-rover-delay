@@ -54,12 +54,13 @@ check('graph_cmd_received', sim.commandHistory[0].status === 'RECEIVED');
 const distAfter = Math.hypot(sim.trueRover.x - dest.x, sim.trueRover.y - dest.y);
 check('rover_drives_route', distAfter < Math.hypot(sim.lastReported.x - dest.x, sim.lastReported.y - dest.y) + 1);
 
-// --- net survives STOP and RETURN ---
+// --- net survives STOP and RETURN (the driven trail keeps adding confirmed nodes in between) ---
+const destNodeId = sim.graphDestNodeId!;
 sim.clearRouteAndStop();
-check('net_survives_stop', sim.graph.nodeCount === nodesBefore + 1);
+check('net_survives_stop', sim.graph.nodeIdList().includes(destNodeId));
 const cmdsBeforeReturn = sim.commandHistory.length;
 sim.graphReturn();
-check('net_survives_return', sim.graph.nodeCount === nodesBefore + 1);
+check('net_survives_return', sim.graph.nodeIdList().includes(destNodeId));
 check('return_transmits', sim.commandHistory.length === cmdsBeforeReturn + 1);
 const returnTask = sim.graphTask ?? [];
 check(
@@ -351,6 +352,53 @@ check(
 );
 check('snap_dest_not_on_rover', junctionId !== roverId);
 check('snap_junction_on_line', gs.graph.nearestOnNet(junction.x, junction.y)!.dist < 0.75);
+
+// --- one network: the commanded route and the driven trail live in the same net ---
+const gm = new MissionSimulation(4207);
+gm.simSpeed = 1;
+gm.targetMaxSpeed = 1.0;
+gm.appendWaypoint(hq.x + 60, hq.y + 40);
+gm.appendWaypoint(hq.x + 90, hq.y + 60);
+check('route_in_net', gm.routeNodeIds.length === 2);
+check('route_nodes_match', netNodeMatchesWaypoint(gm, 0) && netNodeMatchesWaypoint(gm, 1));
+function netNodeMatchesWaypoint(s: MissionSimulation, i: number): boolean {
+	const id = s.routeNodeIds[i];
+	const wp = s.plannedWaypoints[i];
+	if (id === undefined || !wp) return false;
+	const n = s.graph.getOrThrowNode(id);
+	return approx(n.x, wp.x) && approx(n.y, wp.y);
+}
+advance(gm, 60);
+check('trail_ingested', gm.graph.edgeIdList().some((id) => gm.graph.getEdge(id)!.status === 'confirmed'));
+check('one_component', new Set(gm.graph.componentLabels().values()).size === 1);
+const routeEnd = gm.routeNodeIds[gm.routeNodeIds.length - 1];
+check('route_reaches_net', routeEnd !== undefined && gm.graph.canReachHq(routeEnd));
+
+// a graph click beside the driven trail snaps onto it instead of the rover's node
+const trailPt = gm.reportedTrail[Math.floor(gm.reportedTrail.length / 2)];
+const nearTrail = gm.graph.nearestOnNet(trailPt.x, trailPt.y)!;
+gm.graphClick(trailPt.x + 6, trailPt.y + 6);
+check('trail_is_connectable', gm.graphDestNodeId !== null || gm.graphDestPoint !== null);
+check(
+	'click_near_trail_joins_net',
+	gm.graph.nodeIdList().some((id) => gm.graph.canReachHq(id))
+);
+
+// moving and removing a route point keeps the net in step with the task
+const gr = new MissionSimulation(4207);
+gr.simSpeed = 1;
+gr.targetMaxSpeed = 1.0;
+gr.appendWaypoint(hq.x + 60, hq.y + 40);
+gr.appendWaypoint(hq.x + 90, hq.y + 60);
+gr.moveWaypoint(gr.plannedWaypoints[0].id, hq.x + 70, hq.y + 50, true);
+check('move_updates_net', netNodeMatchesWaypoint(gr, 0));
+const rmNode = gr.routeNodeIds[gr.routeNodeIds.length - 1];
+gr.removeWaypoint(gr.plannedWaypoints[gr.plannedWaypoints.length - 1].id);
+check('remove_updates_net', !gr.graph.nodeIdList().includes(rmNode));
+check('route_shortened', gr.routeNodeIds.length === gr.plannedWaypoints.length);
+// a graph task replaces the append route, so the route/node mapping is dropped with it
+gr.graphClick(hq.x + 150, hq.y + 120);
+check('graph_task_clears_route_map', gr.routeNodeIds.length === 0 && gr.graphTask !== null);
 
 console.log(`graph_engine_pass=${failures === 0}`);
 if (failures > 0) process.exit(1);

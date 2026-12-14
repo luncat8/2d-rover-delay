@@ -7,12 +7,13 @@ rover discards old commands and keeps solved progress, RETURN home).
 The graph is a reusable map of routes, separate from the ordered task sent to the rover. `append` and
 `direct` keep their current behavior unless a change is stated below.
 
-Status: slices 1-3 plus the bridge action are implemented — model/geometry/path queries, engine
-compilation with graph click mode and graph RETURN, the net edit UI (drag a node, modifier+click an edge
-to insert a junction with a magnetic preview, right-click to remove) and a Bridge mode that joins two
-picked nodes with an explicit planned edge. Covered by `experiments/graph_check.ts` and
-`experiments/graph_engine_check.ts`. Remaining from the plan: zoom-level hit-radius checks and manual
-review.
+Status: slices 1-3, the bridge action and the single-network merge are implemented — model/geometry/path
+queries, engine compilation with graph click mode and graph RETURN, the net edit UI (drag a node,
+modifier+click an edge to insert a junction with a magnetic preview, right-click to remove), a Bridge mode
+that joins two picked nodes with an explicit planned edge, and one `RouteGraph` holding commanded legs,
+graph junctions and the confirmed driven trail (net edges drawn in every click mode). Covered by
+`experiments/graph_check.ts` and `experiments/graph_engine_check.ts`. Remaining from the plan:
+zoom-level hit-radius checks and manual review.
 
 ## 0.9 Graph mode and route architecture
 
@@ -24,8 +25,9 @@ review.
   - a stable HQ node at the base station;
   - a rover anchor node at the rover's reported position, added only when it is farther than
     `MIN_SEED_SEPARATION_PX` (16 px) from HQ, joined to HQ by a planned edge.
-- Existing append/direct legs are task payloads and never enter the net. The confirmed reported trail
-  never enters the net. Net provenance is operator-planned only.
+- One network holds every path. Operator-planned legs (append/direct destinations and graph clicks),
+  graph junctions, and the driven trail all live in the same `RouteGraph`; append/direct keep their task
+  semantics, but their geometry is stored in the net rather than in a second structure.
 - A graph click with no reachable attachment creates a direct planned spur from the nearest net node to
   the destination. On a fresh net that is the rover anchor (HQ when no anchor was seeded), so the first
   click routes from where the rover is instead of from nowhere.
@@ -83,8 +85,10 @@ review.
   join and the connector (estimated position -> join) is drawn planned and unconfirmed. When the
   prediction is wrong the rover simply drives from where it is to the join — no special case, and the
   prediction is never described as the actual position.
-- Only downlinked odometry establishes confirmed travel. Planned and confirmed knowledge stay visibly
-  distinct.
+- Only downlinked odometry establishes confirmed travel: each new stretch of the reported trail is
+  folded into the net as `confirmed` edges (dense points fold into segments of at least
+  `CONFIRMED_PATH_MIN_SEG_PX`), and the trail's start is joined to the existing net so the driven path
+  stays connectable. Planned and confirmed knowledge stay visibly distinct.
 
 ### Edits while a command is in flight
 
