@@ -107,6 +107,12 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   const [hoverProbe, setHoverProbe] = useState<TerrainProbe | null>(null);
   const [draggingWpId, setDraggingWpId] = useState<number | null>(null);
   const [hoveredWpId, setHoveredWpId] = useState<number | null>(null);
+  const [draggingGraphNodeId, setDraggingGraphNodeId] = useState<number | null>(null);
+  const [graphInsertPreviewPt, setGraphInsertPreviewPt] = useState<{
+    x: number;
+    y: number;
+    edgeId: number;
+  } | null>(null);
   const lastDragSendMsRef = useRef<number>(0);
 
   // Keep latest props in refs so 60fps canvas loop doesn't tear down on prop change
@@ -122,6 +128,10 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   draggingWpRef.current = draggingWpId;
   const hoverProbeRef = useRef(hoverProbe);
   hoverProbeRef.current = hoverProbe;
+  const draggingGraphNodeRef = useRef(draggingGraphNodeId);
+  draggingGraphNodeRef.current = draggingGraphNodeId;
+  const graphInsertPreviewRef = useRef(graphInsertPreviewPt);
+  graphInsertPreviewRef.current = graphInsertPreviewPt;
 
   // Bake static layers whenever planet seed changes
   useEffect(() => {
@@ -188,9 +198,23 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     if (clickMode === 'graph') {
       if (e.button === 2) {
         sim.graphRemoveNearestNode(pos.x, pos.y);
-      } else if (e.button === 0) {
-        sim.graphClick(pos.x, pos.y);
+        return;
       }
+      if (e.button !== 0) return;
+      // Modifier + click inserts a junction on the hovered edge (magnetic snap)
+      if (e.altKey || e.shiftKey) {
+        sim.graphInsertOnEdge(pos.x, pos.y);
+        return;
+      }
+      // Grab an existing net node to move it (edges follow, task re-plans)
+      const nodeId = sim.graphNodeAt(pos.x, pos.y, (10 / Math.max(260, canvasSize)) * MAP_SIZE);
+      if (nodeId !== null) {
+        setDraggingGraphNodeId(nodeId);
+        lastDragSendMsRef.current = performance.now();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        return;
+      }
+      sim.graphClick(pos.x, pos.y);
       return;
     }
 
@@ -237,6 +261,22 @@ export const MapViewport: React.FC<MapViewportProps> = ({
     setHoverProbe(probe);
     onHoverProbe(probe);
 
+    if (clickMode === 'graph') {
+      if (draggingGraphNodeId !== null) {
+        const nowMs = performance.now();
+        if (nowMs - lastDragSendMsRef.current >= 220) {
+          sim.graphMoveNode(draggingGraphNodeId, pos.x, pos.y);
+          lastDragSendMsRef.current = nowMs;
+        }
+      } else {
+        // On a node the click would start a drag, so no insert ghost there
+        const onNode =
+          sim.graphNodeAt(pos.x, pos.y, (10 / Math.max(260, canvasSize)) * MAP_SIZE) !== null;
+        setGraphInsertPreviewPt(onNode ? null : sim.graphInsertPreview(pos.x, pos.y));
+      }
+      return;
+    }
+
     if (draggingWpId !== null) {
       // Smooth local move + automatic throttled transmit during drag
       const nowMs = performance.now();
@@ -252,6 +292,17 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (draggingGraphNodeId !== null) {
+      const pos = clientToMap(e.clientX, e.clientY);
+      if (pos) simRef.current.graphMoveNode(draggingGraphNodeId, pos.x, pos.y);
+      setDraggingGraphNodeId(null);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore if already released
+      }
+      return;
+    }
     if (draggingWpId !== null) {
       const pos = clientToMap(e.clientX, e.clientY);
       if (pos) {
@@ -268,6 +319,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
   };
 
   const handlePointerLeave = () => {
+    setGraphInsertPreviewPt(null);
     if (draggingWpId === null) {
       setHoverProbe(null);
       onHoverProbe(null);
@@ -554,6 +606,27 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               ctx.strokeStyle = isHq ? '#5eead4' : '#2dd4bf';
               ctx.stroke();
             }
+            // Insert preview: a ghost junction on the edge under the pointer
+            const prev = graphInsertPreviewRef.current;
+            if (prev) {
+              const px = prev.x * scale;
+              const py = prev.y * scale;
+              ctx.beginPath();
+              ctx.arc(px, py, 8, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(45, 212, 191, 0.18)';
+              ctx.fill();
+              ctx.beginPath();
+              ctx.moveTo(px, py - 6);
+              ctx.lineTo(px + 6, py);
+              ctx.lineTo(px, py + 6);
+              ctx.lineTo(px - 6, py);
+              ctx.closePath();
+              ctx.setLineDash([3, 2]);
+              ctx.lineWidth = 1.4;
+              ctx.strokeStyle = '#5eead4';
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
             ctx.restore();
           }
 
@@ -821,7 +894,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
             </button>
             <button
               onClick={() => onChangeClickMode('graph')}
-              title="Click routes the rover through the net; right-click removes a net node"
+              title="Click routes the rover through the net; drag a node to move it; Alt/Shift+click an edge inserts a junction; right-click removes a node"
               className={`flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
                 clickMode === 'graph'
                   ? 'bg-teal-500/20 text-teal-300'
@@ -958,7 +1031,7 @@ export const MapViewport: React.FC<MapViewportProps> = ({
               width: canvasSize,
               height: canvasSize,
               cursor:
-                draggingWpId !== null
+                draggingWpId !== null || draggingGraphNodeId !== null
                   ? 'grabbing'
                   : hoveredWpId !== null
                     ? 'grab'

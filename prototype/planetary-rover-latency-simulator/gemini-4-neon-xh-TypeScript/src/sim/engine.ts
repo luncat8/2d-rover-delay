@@ -62,6 +62,8 @@ export class MissionSimulation {
   graph: RouteGraph;
   /** Destination node of the current graph task (null when the task targets a plain edge point) */
   graphDestNodeId: number | null = null;
+  /** Exact destination when the task targets an edge point rather than a node */
+  graphDestPoint: Vec2 | null = null;
   /** Last compiled graph task, drawn as the active route and used to keep visit ids stable */
   graphTask: Waypoint[] | null = null;
 
@@ -174,6 +176,7 @@ export class MissionSimulation {
     this.downlinkBeacons = [];
     this.graph = this.seedGraph();
     this.graphDestNodeId = null;
+    this.graphDestPoint = null;
     this.graphTask = null;
 
     this.map.recordMeasuredSignal(rep.x, rep.y, rep.measuredSignalDbm);
@@ -703,6 +706,7 @@ export class MissionSimulation {
         return;
       }
       this.graphDestNodeId = null;
+      this.graphDestPoint = { x: edgeHit.x, y: edgeHit.y };
       this.transmitGraphRoute(
         result,
         `GRAPH -> SEG (${Math.round(edgeHit.x)}, ${Math.round(edgeHit.y)})`
@@ -710,6 +714,68 @@ export class MissionSimulation {
       return;
     }
     this.graphCreateDestination(startPt, { x, y });
+  }
+
+  /** Graph edit preview: the edge point a modifier-click would insert a junction at. */
+  graphInsertPreview(x: number, y: number): { x: number; y: number; edgeId: number } | null {
+    const hit = this.graph.nearestEdge(x, y, GRAPH_HIT_PX);
+    return hit ? { x: hit.x, y: hit.y, edgeId: hit.edgeId } : null;
+  }
+
+  /** Graph edit: insert a junction on the nearest edge at the perpendicular projection. */
+  graphInsertOnEdge(x: number, y: number): void {
+    const hit = this.graph.nearestEdge(x, y, GRAPH_HIT_PX);
+    if (!hit) return;
+    const ins = this.graph.insertOnEdge(hit.edgeId, x, y);
+    if (!ins) return;
+    this.addEvent(
+      'CMD',
+      `GRAPH edit: junction at (${Math.round(hit.x)}, ${Math.round(hit.y)}) on edge #${hit.edgeId}.`
+    );
+    this.recompileGraphTask();
+  }
+
+  /** Graph edit: move a net node (its incident edges follow); throttled by the caller. */
+  graphMoveNode(id: number, x: number, y: number): void {
+    this.graph.moveNode(id, x, y);
+    this.recompileGraphTask();
+  }
+
+  /**
+   * After a net edit, re-plan the current destination from the predicted start. An edit that leaves the
+   * compiled task unchanged (off-route geometry) sends nothing; a changed task sends a replacement.
+   */
+  private recompileGraphTask(): void {
+    if (this.graphDestNodeId === null && this.graphDestPoint === null) return;
+    const startPt = {
+      x: this.prediction.stateAtArrival.x,
+      y: this.prediction.stateAtArrival.y,
+    };
+    const result =
+      this.graphDestNodeId !== null
+        ? this.graph.planRouteToNode(startPt, this.graphDestNodeId)
+        : this.graph.planRoute(startPt, this.graphDestPoint!);
+    if (!result.ok) {
+      this.addEvent('WARN', `GRAPH edit: route to destination lost (${result.reason}).`);
+      return;
+    }
+    const payload = this.compileGraphWaypoints(result.points.slice(1), this.graphTask);
+    if (this.sameTaskPoints(payload, this.graphTask)) return;
+    if (payload.length === 0) {
+      this.addEvent('CMD', 'GRAPH edit: already at the destination, nothing sent.');
+      return;
+    }
+    this.graphTask = payload;
+    this.transmitRouteCommand('GRAPH edit: route updated', payload);
+  }
+
+  /** Coordinate equality of two compiled tasks, ignoring visit ids */
+  private sameTaskPoints(a: Waypoint[], b: Waypoint[] | null): boolean {
+    if (!b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i].x !== b[i].x || a[i].y !== b[i].y) return false;
+    }
+    return true;
   }
 
   /** Graph edit: remove the net node nearest the click (edges incident to it go too). */
@@ -736,6 +802,7 @@ export class MissionSimulation {
       return;
     }
     this.graphDestNodeId = null;
+    this.graphDestPoint = null;
     this.transmitGraphRoute(result, 'GRAPH RETURN via net -> BASE');
   }
 
@@ -749,6 +816,7 @@ export class MissionSimulation {
     const destId = this.graph.addNode(dest.x, dest.y);
     this.graph.addEdge(attachId, destId);
     this.graphDestNodeId = destId;
+    this.graphDestPoint = null;
     this.transmitGraphRoute(
       result,
       `GRAPH ${this.graph.edgeCount} edges -> DEST (${Math.round(dest.x)}, ${Math.round(dest.y)})`
@@ -762,6 +830,7 @@ export class MissionSimulation {
       return;
     }
     this.graphDestNodeId = nodeId;
+    this.graphDestPoint = null;
     const n = this.graph.getOrThrowNode(nodeId);
     this.transmitGraphRoute(result, `GRAPH -> NODE (${Math.round(n.x)}, ${Math.round(n.y)})`);
   }
@@ -776,6 +845,11 @@ export class MissionSimulation {
   /** Compile a planned route into a command snapshot; the rover starts from its actual position. */
   private transmitGraphRoute(result: PlannedRoute, label: string): void {
     const payload = this.compileGraphWaypoints(result.points.slice(1), this.graphTask);
+    // Already there: an empty payload would clear the rover's route, so send nothing
+    if (payload.length === 0) {
+      this.addEvent('CMD', `${label}: already at the destination, nothing sent.`);
+      return;
+    }
     this.graphTask = payload;
     this.transmitRouteCommand(label, payload);
   }
@@ -799,8 +873,9 @@ export class MissionSimulation {
     return out;
   }
 
-  private graphNodeAt(x: number, y: number): number | null {
-    let best = GRAPH_HIT_PX;
+  /** Net node nearest a map point within a radius (screen-space hit test), or null */
+  graphNodeAt(x: number, y: number, radius: number = GRAPH_HIT_PX): number | null {
+    let best = radius;
     let bestId: number | null = null;
     for (const id of this.graph.nodeIdList()) {
       const n = this.graph.getOrThrowNode(id);

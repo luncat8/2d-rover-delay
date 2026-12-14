@@ -143,5 +143,84 @@ check('remove_node_no_join', g5.graph.edgeCount === 0);
 g5.graphRemoveNearestNode(hn.x, hn.y);
 check('remove_missing_node_noop', g5.graph.edgeCount === 0);
 
+// --- slice 3: insert on edge, move node, re-plan rule ---
+const g6 = new MissionSimulation(4207);
+g6.simSpeed = 1;
+g6.targetMaxSpeed = 1.0;
+const d6 = { x: hq.x + 150, y: hq.y + 120 };
+g6.graphClick(d6.x, d6.y);
+const routeBefore = JSON.stringify((g6.graphTask ?? []).map((w) => [w.x, w.y]));
+const e6 = g6.graph.edgeIdList()[0];
+const ep = g6.graph.edgePoints(g6.graph.getEdge(e6)!);
+const mid6 = { x: (ep[0].x + ep[1].x) / 2, y: (ep[0].y + ep[1].y) / 2 };
+const nodesBefore6 = g6.graph.nodeCount;
+const edgesBefore6 = g6.graph.edgeCount;
+const lenBefore = g6.graph
+  .edgeIdList()
+  .reduce((s, id) => s + g6.graph.edgeLength(g6.graph.getEdge(id)!), 0);
+g6.graphInsertOnEdge(mid6.x, mid6.y);
+check('insert_splits_edge', g6.graph.nodeCount === nodesBefore6 + 1 && g6.graph.edgeCount === edgesBefore6 + 1);
+const lenAfter = g6.graph
+  .edgeIdList()
+  .reduce((s, id) => s + g6.graph.edgeLength(g6.graph.getEdge(id)!), 0);
+check('insert_preserves_length', approx(lenAfter, lenBefore, 0.01), `${lenBefore} -> ${lenAfter}`);
+// the insert lies on the same line, so the compiled task is unchanged: no replacement is sent
+check('insert_offroute_silent', JSON.stringify((g6.graphTask ?? []).map((w) => [w.x, w.y])) === routeBefore);
+check('insert_preview_hits', g6.graphInsertPreview(mid6.x, mid6.y) !== null);
+check('insert_preview_miss', g6.graphInsertPreview(1, 1) === null);
+
+// moving the destination node changes the task and sends exactly one replacement
+const destId = g6.graphDestNodeId!;
+const dn = g6.graph.getOrThrowNode(destId);
+const dx = dn.x;
+const dy = dn.y;
+const cmdsBeforeMove = g6.commandHistory.length;
+g6.graphMoveNode(destId, dx + 10, dy + 6);
+check('move_sends_replacement', g6.commandHistory.length === cmdsBeforeMove + 1);
+check('move_updates_task', (g6.graphTask ?? []).some((w) => approx(w.x, dx + 10) && approx(w.y, dy + 6)));
+check('move_label', g6.commandHistory[0].label === 'GRAPH edit: route updated');
+
+// moving an off-route node sends nothing
+const g7 = new MissionSimulation(4207);
+g7.simSpeed = 1;
+g7.targetMaxSpeed = 1.0;
+g7.graphClick(hq.x + 150, hq.y + 120);
+const offNode = g7.graph.addNode(hq.x - 120, hq.y - 120);
+g7.graph.addEdge(g7.graph.hqNodeId, offNode);
+const cmdsBeforeOff = g7.commandHistory.length;
+const offN = g7.graph.getOrThrowNode(offNode);
+g7.graphMoveNode(offNode, offN.x + 5, offN.y + 5);
+check('move_offroute_silent', g7.commandHistory.length === cmdsBeforeOff);
+
+// a move that disconnects the route warns and leaves the task alone
+const g8 = new MissionSimulation(4207);
+g8.simSpeed = 1;
+g8.targetMaxSpeed = 1.0;
+g8.graphClick(hq.x + 150, hq.y + 120);
+const spurEnd = g8.graphDestNodeId!;
+const spurStart = g8.graph.nodeIdList().find((id) => id !== spurEnd && id !== g8.graph.hqNodeId)!;
+const sn = g8.graph.getOrThrowNode(spurStart);
+const en = g8.graph.getOrThrowNode(spurEnd);
+const cmdsBeforeBreak = g8.commandHistory.length;
+const taskBeforeBreak = JSON.stringify((g8.graphTask ?? []).map((w) => [w.x, w.y]));
+g8.graph.removeNode(spurStart);
+g8.graphMoveNode(spurEnd, en.x + 30, en.y + 30);
+check('broken_route_warns', g8.commandHistory.length === cmdsBeforeBreak);
+check('broken_route_task_kept', JSON.stringify((g8.graphTask ?? []).map((w) => [w.x, w.y])) === taskBeforeBreak);
+
+// --- degenerate: a task whose destination is already the predicted start sends nothing ---
+const g9 = new MissionSimulation(4207);
+g9.simSpeed = 1;
+g9.targetMaxSpeed = 1.0;
+const anchorId9 = g9.graph.nodeIdList().find((id) => id !== g9.graph.hqNodeId)!;
+const an9 = g9.graph.getOrThrowNode(anchorId9);
+const ax = an9.x;
+const ay = an9.y;
+const cmdsBeforeThere = g9.commandHistory.length;
+g9.graphClick(ax, ay);
+check('already_there_silent', g9.commandHistory.length === cmdsBeforeThere);
+check('already_there_logged', g9.commsLog.some((ev) => ev.message.includes('already at the destination')));
+check('already_there_keeps_task', g9.graphTask === null);
+
 console.log(`graph_engine_pass=${failures === 0}`);
 if (failures > 0) process.exit(1);
