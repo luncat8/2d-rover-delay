@@ -243,6 +243,17 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
                 style={{ width: `${Math.min(100, (reported.power.solarW / 44) * 100)}%` }}
               />
             </div>
+            <div
+              className="mt-0.5 flex items-center justify-between font-mono text-[9px] tabular-nums text-slate-500"
+              title="Atmospheric dust deposits on the panels; afternoon wind gusts scour it away."
+            >
+              <span>PANEL DUST</span>
+              <span>
+                RPT {Math.round(reported.panelDust * 100)}%
+                <span className="text-slate-700"> / </span>
+                @RX {Math.round(predicted.panelDust * 100)}%
+              </span>
+            </div>
           </div>
 
           {/* Drive Engine */}

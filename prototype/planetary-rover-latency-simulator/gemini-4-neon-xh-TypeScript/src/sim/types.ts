@@ -97,6 +97,8 @@ export interface RoverState {
   radioLinkOk: boolean;
   /** Solar insolation factor at rover [0..1] */
   solarFactor: number;
+  /** Persistent solar-panel dust coverage [0..1] */
+  panelDust: number;
 }
 
 export type RadioMode = 'AUTO' | 'DIRECT' | 'DRONE' | 'SPACE';

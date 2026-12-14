@@ -41,6 +41,27 @@ export function getDustOpacityForSol(sol: number): number {
   return Math.max(0.04, Math.min(0.42, wave));
 }
 
+const PANEL_DUST_DEPOSITION_RATE = 0.00022;
+const PANEL_DUST_WIND_CLEAR_RATE = 0.00012;
+
+/** Afternoon gusts scouring rover panels, peaking at 14:24 local time. */
+export function getPanelWindStrength(simTime: number): number {
+  const time = Math.max(0, simTime);
+  const solFraction = (time % SOL_DURATION_SEC) / SOL_DURATION_SEC;
+  const gust = Math.max(0, Math.sin((solFraction - 0.35) * Math.PI * 2));
+  return gust * gust;
+}
+
+/** Advances fractional panel coverage: airborne dust deposits, deterministic gusts clear it. */
+export function advancePanelDust(panelDust: number, simTime: number, dt: number): number {
+  const time = Math.max(0, simTime);
+  const sol = Math.floor(time / SOL_DURATION_SEC) + 1;
+  const deposition = getDustOpacityForSol(sol) * PANEL_DUST_DEPOSITION_RATE;
+  const clearing = getPanelWindStrength(time) * PANEL_DUST_WIND_CLEAR_RATE;
+  const nextDust = panelDust + (deposition - clearing) * Math.max(0, dt);
+  return Math.max(0, Math.min(1, nextDust));
+}
+
 /** Daylight fraction slightly shifts across Sols (axial tilt progression) */
 export function getDaylightShiftForSol(sol: number): number {
   return 0.045 * Math.sin((sol - 1) * 0.35);

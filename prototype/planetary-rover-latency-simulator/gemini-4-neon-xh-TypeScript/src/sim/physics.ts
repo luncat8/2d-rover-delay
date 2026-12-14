@@ -1,4 +1,4 @@
-import { computeLocalSolarInsolation } from './solar';
+import { advancePanelDust, computeLocalSolarInsolation } from './solar';
 import {
   PlanetaryMap,
   RF_BLACKOUT_THRESHOLD_DBM,
@@ -127,6 +127,7 @@ export function createInitialRoverState(map: PlanetaryMap, initialTime: number):
     distanceFromBase: distBase,
     radioLinkOk: trueDbm > RF_BLACKOUT_THRESHOLD_DBM,
     solarFactor,
+    panelDust: 0,
   };
 }
 
@@ -402,8 +403,9 @@ export function stepRoverPhysics(
   const newGrad = map.getGradient(next.x, next.y);
   const solarFactor = computeLocalSolarInsolation(next.simTime, newGrad.dhdx, newGrad.dhdy);
   next.solarFactor = solarFactor;
-  // Subtle wear/dust effect on solar panels
-  const solarW = solarFactor * SOLAR_PEAK_WATTS * (1 - next.wear * 0.002);
+  next.panelDust = advancePanelDust(next.panelDust, next.simTime, dt);
+  const solarW =
+    solarFactor * SOLAR_PEAK_WATTS * (1 - next.panelDust * 0.55) * (1 - next.wear * 0.002);
 
   // --- Battery Charge Integration ---
   const netW = solarW - engineW - radioW - avionicsW;
